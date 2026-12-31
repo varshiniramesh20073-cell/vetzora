@@ -27,7 +27,7 @@ function versionManifest(): Plugin {
 }
 
 export default defineConfig({
-  base: '/Vetzora-s-Joe/',
+  base: process.env.VERCEL ? '/' : '/NEW-REPO/',
   plugins: [react(), versionManifest()],
   define: {
     __APP_BUILD_ID__: JSON.stringify(buildId),
