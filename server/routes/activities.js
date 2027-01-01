@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import crypto from 'node:crypto'
 import { Activity } from '../models.js'
-import { requireAuth } from '../middleware.js'
+import { requireAuth } from '../authMiddleware.js'
 import { toClient } from '../serialize.js'
 
 const r = Router()
