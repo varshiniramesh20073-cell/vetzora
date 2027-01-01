@@ -1,9 +1,11 @@
 import type { AppNotification, Pet, Vaccine } from '../types'
-import { formatDate, todayISO } from './utils'
+import { computeScheduledFor, DEFAULT_REMINDER_TIME } from './calendarPins'
+import { formatDate, formatTimeLabel, todayISO } from './utils'
 
 const STORAGE_PREFIX = 'vetzora:notifications:'
 const DISMISSED_PREFIX = 'vetzora:notifications-dismissed:'
 const REMINDER_TIME_PREFIX = 'vetzora:reminder-time:'
+const PENDING_CLAIMS_PREFIX = 'vetzora:reminder-claims:'
 const MAX_STORED = 80
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -15,14 +17,9 @@ export type BrowserNotificationPermission = NotificationPermission | 'unsupporte
 
 const storageKey = (userId: string) => `${STORAGE_PREFIX}${userId}`
 const dismissedStorageKey = (userId: string) => `${DISMISSED_PREFIX}${userId}`
+const pendingClaimsStorageKey = (userId: string) => `${PENDING_CLAIMS_PREFIX}${userId}`
 
 const pad = (n: number) => String(n).padStart(2, '0')
-
-export function addDaysISO(iso: string, delta: number) {
-  const [y, m, d] = iso.split('-').map(Number)
-  const date = new Date(y, m - 1, d + delta)
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
 
 function isNotification(value: unknown): value is AppNotification {
   if (!value || typeof value !== 'object') return false
@@ -86,7 +83,30 @@ export function clearNotifications(userId: string) {
   try {
     localStorage.removeItem(storageKey(userId))
     localStorage.removeItem(dismissedStorageKey(userId))
+    localStorage.removeItem(pendingClaimsStorageKey(userId))
   } catch { /* ignore */ }
+}
+
+/** Vaccine ids whose reminder was delivered/dismissed locally but not yet claimed on the server. */
+export function loadPendingReminderClaims(userId: string): string[] {
+  if (!userId) return []
+  try {
+    const raw = localStorage.getItem(pendingClaimsStorageKey(userId))
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return [...new Set(parsed.filter((id): id is string => typeof id === 'string'))]
+  } catch {
+    return []
+  }
+}
+
+export function savePendingReminderClaims(userId: string, ids: string[]) {
+  if (!userId) return
+  try {
+    if (ids.length === 0) localStorage.removeItem(pendingClaimsStorageKey(userId))
+    else localStorage.setItem(pendingClaimsStorageKey(userId), JSON.stringify([...new Set(ids)]))
+  } catch { /* storage blocked: retry still happens in memory for this session */ }
 }
 
 export function isValidReminderTime(value?: string | null): value is string {
@@ -123,7 +143,17 @@ export function isNotificationDelivered(
   notification: AppNotification,
   today = todayISO(),
   currentTime = nowTimeHM(),
+  now = Date.now(),
 ) {
+  // Calendar/vaccine reminders fire once at their exact scheduled instant. Once marked
+  // delivered (or opened/dismissed) they stay delivered and can never fire again.
+  if (notification.scheduledFor) {
+    const scheduled = Date.parse(notification.scheduledFor)
+    if (Number.isFinite(scheduled)) {
+      return notification.reminderSent === true || Boolean(notification.deliveredAt) || now >= scheduled
+    }
+  }
+  if (notification.reminderSent || notification.deliveredAt) return true
   if (!notification.remindOn) return true
   if (notification.remindOn !== today) return notification.remindOn < today
   if (!notification.remindTime) return true
@@ -134,8 +164,9 @@ export function isNotificationUnread(
   notification: AppNotification,
   today = todayISO(),
   currentTime = nowTimeHM(),
+  now = Date.now(),
 ) {
-  return isNotificationDelivered(notification, today, currentTime) && !notification.readAt
+  return isNotificationDelivered(notification, today, currentTime, now) && !notification.readAt
 }
 
 /**
@@ -161,6 +192,14 @@ export function ensureWelcomeNotification(userId: string): AppNotification[] {
   return next
 }
 
+function normalizeScheduledFor(vaccine: Vaccine, reminderTime: string): string | undefined {
+  if (typeof vaccine.scheduledFor === 'string' && vaccine.scheduledFor) {
+    const parsed = Date.parse(vaccine.scheduledFor)
+    if (Number.isFinite(parsed)) return new Date(parsed).toISOString()
+  }
+  return computeScheduledFor(vaccine.dueDate, reminderTime)
+}
+
 function buildVaccineReminders(vaccines: Vaccine[], pets: Pet[]): AppNotification[] {
   const petNames = new Map(pets.map((pet) => [pet.id, pet.name]))
   const now = new Date().toISOString()
@@ -171,43 +210,49 @@ function buildVaccineReminders(vaccines: Vaccine[], pets: Pet[]): AppNotificatio
     if (!ISO_DATE_RE.test(vaccine.dueDate ?? '')) continue
     const petName = petNames.get(vaccine.petId) ?? 'Your pet'
     const dueText = formatDate(vaccine.dueDate)
-    const reminderTime = isValidReminderTime(vaccine.reminderTime) ? vaccine.reminderTime : undefined
+    const reminderTime = isValidReminderTime(vaccine.reminderTime)
+      ? vaccine.reminderTime
+      : DEFAULT_REMINDER_TIME
+    const scheduledFor = normalizeScheduledFor(vaccine, reminderTime)
+    if (!scheduledFor) continue
     const emoji = typeof vaccine.emoji === 'string' && vaccine.emoji.trim() ? vaccine.emoji.trim().slice(0, 16) : undefined
 
-    for (const daysBefore of [2, 1] as const) {
-      reminders.push({
-        id: `vaccine:${vaccine.id}:${daysBefore}d`,
-        kind: 'vaccine',
-        title: `${vaccine.name} reminder`,
-        message: daysBefore === 1
-          ? `${petName}'s ${vaccine.name} is due tomorrow (${dueText}).`
-          : `${petName}'s ${vaccine.name} is due in 2 days (${dueText}).`,
-        createdAt: now,
-        remindOn: addDaysISO(vaccine.dueDate, -daysBefore),
-        remindTime: reminderTime,
-        vaccineId: vaccine.id,
-        petId: vaccine.petId,
-        petName,
-        vaccineName: vaccine.name,
-        emoji,
-        dueDate: vaccine.dueDate,
-        daysBefore,
-      })
-    }
+    // Exactly one reminder at the pinned date + time; no early or repeated alerts.
+    // The scheduled instant is part of the id so editing a pin's date/time after
+    // dismissing an older reminder schedules a fresh one instead of staying muted.
+    reminders.push({
+      id: `vaccine:${vaccine.id}:${scheduledFor}`,
+      kind: 'vaccine',
+      title: `${vaccine.name} reminder`,
+      message: `${petName}'s ${vaccine.name} is due ${dueText} at ${formatTimeLabel(reminderTime)}.`,
+      createdAt: now,
+      remindOn: vaccine.dueDate,
+      remindTime: reminderTime,
+      scheduledFor,
+      reminderSent: false,
+      deliveredAt: undefined,
+      vaccineId: vaccine.id,
+      petId: vaccine.petId,
+      petName,
+      vaccineName: vaccine.name,
+      emoji,
+      dueDate: vaccine.dueDate,
+    })
   }
 
   return reminders.sort((a, b) =>
+    (a.scheduledFor ?? '').localeCompare(b.scheduledFor ?? '') ||
     (a.dueDate ?? '').localeCompare(b.dueDate ?? '') ||
-    (b.daysBefore ?? 0) - (a.daysBefore ?? 0) ||
     a.id.localeCompare(b.id))
 }
 
 function sameNotification(a: AppNotification, b: AppNotification) {
   return a.id === b.id && a.kind === b.kind && a.title === b.title && a.message === b.message &&
     a.createdAt === b.createdAt && a.remindOn === b.remindOn && a.remindTime === b.remindTime &&
+    a.scheduledFor === b.scheduledFor && a.reminderSent === b.reminderSent && a.deliveredAt === b.deliveredAt &&
     a.readAt === b.readAt && a.browserNotifiedAt === b.browserNotifiedAt && a.vaccineId === b.vaccineId &&
     a.petId === b.petId && a.petName === b.petName && a.vaccineName === b.vaccineName &&
-    a.emoji === b.emoji && a.dueDate === b.dueDate && a.daysBefore === b.daysBefore
+    a.emoji === b.emoji && a.dueDate === b.dueDate
 }
 
 function sameList(a: AppNotification[], b: AppNotification[]) {
@@ -215,43 +260,69 @@ function sameList(a: AppNotification[], b: AppNotification[]) {
 }
 
 /**
- * Keeps the 2-day and 1-day reminder entries in sync with the user's upcoming
- * vaccines. Existing read/browser-notified state is preserved unless the due
- * date or vaccine details changed.
+ * Keeps one exact-time reminder per pending pinned entry. Existing read/delivered
+ * state is preserved unless the pin's date or time changed. The server's
+ * reminderSent flag prevents re-creating a reminder that was already delivered
+ * on another tab/device.
  */
 export function syncVaccineReminders(
   userId: string,
   vaccines: Vaccine[],
   pets: Pet[],
   today = todayISO(),
+  now = Date.now(),
 ): AppNotification[] | null {
   const existing = loadNotifications(userId)
   const dismissed = loadDismissedIds(userId)
   const previousById = new Map(existing.filter((n) => n.kind === 'vaccine').map((n) => [n.id, n]))
-  // Upcoming entries with reminders enabled keep the 2-day and 1-day schedule.
-  // Entries without reminders, marked done, or newly pinned in the past produce no
-  // notifications; missed reminders already created for overdue entries stay until
-  // the entry is marked done, has reminders turned off, or is deleted.
-  const freshReminders = buildVaccineReminders(vaccines, pets)
-    .filter((fresh) => !dismissed.has(fresh.id))
-    .filter((fresh) => (fresh.dueDate ?? '') >= today || previousById.has(fresh.id))
+  const vaccineById = new Map(vaccines.map((vaccine) => [vaccine.id, vaccine]))
+  const freshById = new Map(buildVaccineReminders(vaccines, pets).map((fresh) => [fresh.id, fresh]))
   const next: AppNotification[] = existing.filter((n) => n.kind === 'welcome' && !dismissed.has(n.id))
 
-  for (const fresh of freshReminders) {
-    const previous = previousById.get(fresh.id)
+  for (const [id, fresh] of freshById) {
+    if (dismissed.has(id)) continue
+    const previous = previousById.get(id)
+    const vaccine = fresh.vaccineId ? vaccineById.get(fresh.vaccineId) : undefined
+    const serverDelivered = vaccine?.reminderSent === true
+
+    if (serverDelivered) {
+      // Keep an existing local copy (for the bell history) but never schedule it again.
+      if (!previous) continue
+      const serverDeliveredAt = typeof vaccine.deliveredAt === 'string' && vaccine.deliveredAt
+        ? vaccine.deliveredAt
+        : undefined
+      next.push({
+        ...fresh,
+        createdAt: previous.createdAt,
+        readAt: previous.readAt,
+        browserNotifiedAt: previous.browserNotifiedAt,
+        deliveredAt: previous.deliveredAt ?? serverDeliveredAt ?? previous.browserNotifiedAt ?? previous.readAt ?? fresh.scheduledFor,
+        reminderSent: true,
+      })
+      continue
+    }
+
     if (!previous) {
+      // Never create retroactive reminders for pins that were already missed.
+      const scheduledMs = fresh.scheduledFor ? Date.parse(fresh.scheduledFor) : NaN
+      const missed = Number.isFinite(scheduledMs) ? scheduledMs < now : (fresh.dueDate ?? '') < today
+      if (missed) continue
       next.push(fresh)
       continue
     }
-    const changed = previous.remindOn !== fresh.remindOn || previous.remindTime !== fresh.remindTime ||
-      previous.dueDate !== fresh.dueDate || previous.title !== fresh.title || previous.message !== fresh.message ||
+
+    const changed = previous.scheduledFor !== fresh.scheduledFor || previous.remindOn !== fresh.remindOn ||
+      previous.remindTime !== fresh.remindTime || previous.dueDate !== fresh.dueDate ||
+      previous.title !== fresh.title || previous.message !== fresh.message ||
       previous.petName !== fresh.petName || previous.vaccineName !== fresh.vaccineName ||
-      previous.emoji !== fresh.emoji || previous.daysBefore !== fresh.daysBefore
+      previous.emoji !== fresh.emoji
     next.push({
       ...fresh,
       createdAt: previous.createdAt,
       readAt: changed ? undefined : previous.readAt,
       browserNotifiedAt: changed ? undefined : previous.browserNotifiedAt,
+      deliveredAt: changed ? undefined : previous.deliveredAt,
+      reminderSent: changed ? false : (previous.reminderSent ?? false),
     })
   }
 

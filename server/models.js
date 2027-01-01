@@ -89,11 +89,17 @@ const vaccineSchema = new Schema({
   emoji: String,
   reminder: { type: Boolean, default: true },
   reminderTime: String,
+  // Absolute UTC instant of the single reminder, computed from the user's local date + time.
+  scheduledFor: { type: Date, default: null },
+  // Set once when the scheduled reminder is delivered/claimed so no tab, device or retry fires it twice.
+  reminderSent: { type: Boolean, default: false },
+  deliveredAt: { type: Date, default: null },
   // Client-generated key so retried or double-clicked submissions never create duplicate entries.
   clientRequestId: { type: String, unique: true, sparse: true },
 }, opts)
 // Covers list-by-owner, list-by-owner+pet and cascade delete by pet.
 vaccineSchema.index({ ownerId: 1, petId: 1 })
+vaccineSchema.index({ reminderSent: 1, scheduledFor: 1 })
 
 export const Vaccine = model('Vaccine', vaccineSchema)
 

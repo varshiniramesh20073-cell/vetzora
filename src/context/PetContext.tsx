@@ -8,7 +8,7 @@ import {
   type PendingRequest,
 } from '../lib/mutationGuard'
 import { readCachedPets, writeCachedPets } from '../lib/cache'
-import { loadUnviewedPinIds, saveUnviewedPinIds } from '../lib/calendarPins'
+import { loadUnviewedPinIds, saveUnviewedPinIds, scheduleFieldsForEntry } from '../lib/calendarPins'
 import { getSessionSync } from '../lib/sessionSync'
 import { petWorkspace, workspaceFor } from '../lib/roles'
 import { useAuth } from './AuthContext'
@@ -24,6 +24,8 @@ interface PetContextValue {
   addVaccine: (v: Omit<Vaccine, 'id'>) => Promise<boolean>
   updateVaccine: (id: string, patch: Partial<Omit<Vaccine, 'id'>>) => Promise<boolean>
   removeVaccine: (id: string) => Promise<boolean>
+  /** Atomically claims the one scheduled reminder delivery for a pin on the server. */
+  claimVaccineReminder: (id: string) => Promise<{ claimed: boolean; vaccine: Vaccine } | null>
   /** IDs of newly pinned calendar entries that have not been opened in Calendar Records. */
   unviewedPinIds: string[]
   /** Clears the unviewed state for the given pinned entries. */
@@ -217,8 +219,9 @@ export function PetProvider({ userId, children }: { userId: string; children: Re
     addVaccine: async (v) => {
       if (!begin('addVaccine')) return false
       try {
-        const requestId = stableRequestId(addVaccineRequestRef, JSON.stringify(v))
-        const created = await apiPostIdempotent<Vaccine>('/vaccines', v, requestId)
+        const payload = { ...v, ...scheduleFieldsForEntry(v) }
+        const requestId = stableRequestId(addVaccineRequestRef, JSON.stringify(payload))
+        const created = await apiPostIdempotent<Vaccine>('/vaccines', payload, requestId)
         clearStableRequestId(addVaccineRequestRef)
         apply(
           petsRef.current,
@@ -237,9 +240,14 @@ export function PetProvider({ userId, children }: { userId: string; children: Re
       if (!begin(key)) return false
       try {
         const before = vaccinesRef.current
-        apply(petsRef.current, before.map((v) => (v.id === id ? { ...v, ...patch } : v)))
+        const existing = before.find((v) => v.id === id)
+        const payload: Partial<Omit<Vaccine, 'id'>> = { ...patch }
+        if (existing && ['dueDate', 'reminderTime', 'reminder', 'givenDate'].some((field) => field in patch)) {
+          Object.assign(payload, scheduleFieldsForEntry({ ...existing, ...patch }))
+        }
+        apply(petsRef.current, before.map((v) => (v.id === id ? { ...v, ...payload } : v)))
         try {
-          const saved = await api<Vaccine>(`/vaccines/${id}`, 'PATCH', patch)
+          const saved = await api<Vaccine>(`/vaccines/${id}`, 'PATCH', payload)
           apply(petsRef.current, vaccinesRef.current.map((v) => (v.id === id ? saved : v)))
           return true
         } catch (e) {
@@ -267,6 +275,24 @@ export function PetProvider({ userId, children }: { userId: string; children: Re
           fail(e)
           return false
         }
+      } finally { end(key) }
+    },
+
+    claimVaccineReminder: async (id) => {
+      const key = `claimReminder:${id}`
+      if (!begin(key)) return null
+      try {
+        const result = await api<{ claimed: boolean; vaccine: Vaccine }>(`/vaccines/${id}/reminder-delivered`, 'POST')
+        if (result?.vaccine) {
+          apply(
+            petsRef.current,
+            vaccinesRef.current.map((v) => (v.id === id ? { ...v, ...result.vaccine } : v)),
+          )
+        }
+        return result
+      } catch {
+        // Offline/background failures must not crash the reminder; the local delivery still marks it sent.
+        return null
       } finally { end(key) }
     },
 

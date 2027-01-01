@@ -1,4 +1,5 @@
 import { SEED_ALERTS, SEED_POSTS } from '../data'
+import { computeScheduledFor } from './calendarPins'
 import type { EmergencyInfo, LitterAlert, Pet, PetType, Post, PublicPet, User, Vaccine } from '../types'
 
 /** Saved in localStorage in place of a real JWT while the app is in testing mode. */
@@ -48,6 +49,27 @@ function isoInDays(days: number) {
   d.setDate(d.getDate() + days)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
+/** Mirrors server/routes/vaccines.js: the single UTC instant for a pin's reminder. */
+function resolveScheduledFor(
+  payload: Record<string, unknown>,
+  dueDate: unknown,
+  reminderTime: unknown,
+  reminder: unknown,
+  givenDate: unknown,
+): string | null {
+  if (reminder === false || givenDate) return null
+  if (typeof payload.scheduledFor === 'string' && payload.scheduledFor.trim()) {
+    const fromClient = new Date(payload.scheduledFor)
+    if (!Number.isNaN(fromClient.getTime())) return fromClient.toISOString()
+  }
+  if (typeof dueDate !== 'string' || !DATE_RE.test(dueDate)) return null
+  const time = typeof reminderTime === 'string' && TIME_RE.test(reminderTime) ? reminderTime : undefined
+  return computeScheduledFor(dueDate, time) ?? null
 }
 
 const asRecord = (value: unknown): Record<string, unknown> =>
@@ -287,11 +309,25 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown,
       if (!name || !dueDate) throw new LocalApiError(400, 'Enter the vaccine name and date.')
       const petId = typeof payload.petId === 'string' ? payload.petId : ''
       if (!store.pets.some((p) => p.id === petId)) throw new LocalApiError(404, 'Pet not found.')
-      const vaccine: Vaccine = { id: randomHex(12), petId, name, dueDate }
-      if (typeof payload.givenDate === 'string' && payload.givenDate) vaccine.givenDate = payload.givenDate
-      if (typeof payload.emoji === 'string' && payload.emoji.trim()) vaccine.emoji = payload.emoji.trim()
-      if (typeof payload.reminder === 'boolean') vaccine.reminder = payload.reminder
-      if (typeof payload.reminderTime === 'string' && payload.reminderTime) vaccine.reminderTime = payload.reminderTime
+      const givenDate = typeof payload.givenDate === 'string' && payload.givenDate ? payload.givenDate : undefined
+      const reminder = typeof payload.reminder === 'boolean' ? payload.reminder : true
+      const reminderTime = typeof payload.reminderTime === 'string' && TIME_RE.test(payload.reminderTime)
+        ? payload.reminderTime
+        : undefined
+      const scheduledFor = resolveScheduledFor(payload, dueDate, reminderTime, reminder, givenDate)
+      const vaccine: Vaccine = {
+        id: randomHex(12),
+        petId,
+        name,
+        dueDate,
+        reminder,
+        scheduledFor,
+        reminderSent: false,
+        deliveredAt: null,
+      }
+      if (givenDate) vaccine.givenDate = givenDate
+      if (typeof payload.emoji === 'string' && payload.emoji.trim()) vaccine.emoji = payload.emoji.trim().slice(0, 16)
+      if (reminderTime) vaccine.reminderTime = reminderTime
       store.vaccines.push(vaccine)
       if (requestId) store.vaccineRequestIds = { ...(store.vaccineRequestIds ?? {}), [requestId]: vaccine.id }
       saveStore(store)
@@ -301,11 +337,58 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown,
       const store = getStore()
       const vaccine = store.vaccines.find((v) => v.id === parts[1])
       if (!vaccine) throw new LocalApiError(404, 'Vaccine not found.')
-      for (const key of ['name', 'dueDate', 'givenDate', 'emoji', 'reminder', 'reminderTime'] as const) {
-        if (payload[key] !== undefined) (vaccine as unknown as Record<string, unknown>)[key] = payload[key]
+      const before = {
+        dueDate: vaccine.dueDate,
+        reminderTime: vaccine.reminderTime,
+        reminder: vaccine.reminder,
+        givenDate: vaccine.givenDate,
+        scheduledFor: vaccine.scheduledFor ?? null,
+      }
+      for (const key of ['name', 'dueDate', 'givenDate'] as const) {
+        if (payload[key] !== undefined) vaccine[key] = payload[key] as string
+      }
+      if (payload.emoji !== undefined) {
+        vaccine.emoji = typeof payload.emoji === 'string' ? payload.emoji.trim().slice(0, 16) : ''
+      }
+      if (payload.reminder !== undefined) vaccine.reminder = Boolean(payload.reminder)
+      if (payload.reminderTime !== undefined) {
+        vaccine.reminderTime = typeof payload.reminderTime === 'string' && TIME_RE.test(payload.reminderTime)
+          ? payload.reminderTime
+          : ''
+      }
+      const scheduleTouched = ['dueDate', 'reminderTime', 'reminder', 'givenDate', 'scheduledFor']
+        .some((key) => payload[key] !== undefined)
+      if (scheduleTouched) {
+        const nextScheduled = resolveScheduledFor(
+          payload,
+          payload.dueDate !== undefined ? payload.dueDate : before.dueDate,
+          payload.reminderTime !== undefined ? vaccine.reminderTime : before.reminderTime,
+          payload.reminder !== undefined ? vaccine.reminder : before.reminder,
+          payload.givenDate !== undefined ? payload.givenDate : before.givenDate,
+        )
+        const beforeMs = before.scheduledFor ? Date.parse(before.scheduledFor) : NaN
+        const nextMs = nextScheduled ? Date.parse(nextScheduled) : NaN
+        const changed = (Number.isFinite(beforeMs) ? beforeMs : null) !== (Number.isFinite(nextMs) ? nextMs : null) ||
+          vaccine.reminderTime !== before.reminderTime || vaccine.reminder !== before.reminder ||
+          vaccine.dueDate !== before.dueDate || Boolean(vaccine.givenDate) !== Boolean(before.givenDate)
+        vaccine.scheduledFor = nextScheduled
+        if (changed) {
+          vaccine.reminderSent = false
+          vaccine.deliveredAt = null
+        }
       }
       saveStore(store)
       return clone(vaccine) as T
+    }
+    if (parts.length === 3 && parts[2] === 'reminder-delivered' && verb === 'POST') {
+      const store = getStore()
+      const vaccine = store.vaccines.find((v) => v.id === parts[1])
+      if (!vaccine) throw new LocalApiError(404, 'Vaccine not found.')
+      if (vaccine.reminderSent === true) return { claimed: false, vaccine: clone(vaccine) } as T
+      vaccine.reminderSent = true
+      vaccine.deliveredAt = new Date().toISOString()
+      saveStore(store)
+      return { claimed: true, vaccine: clone(vaccine) } as T
     }
     if (parts.length === 2 && verb === 'DELETE') {
       const store = getStore()

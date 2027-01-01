@@ -78,6 +78,12 @@ export interface AppNotification {
   remindOn?: string
   /** Local time (HH:MM) on remindOn. Omit for date-only/immediate notifications. */
   remindTime?: string
+  /** Exact UTC timestamp for calendar/vaccine reminders that fire once at a scheduled instant. */
+  scheduledFor?: string
+  /** Set locally when the scheduled reminder has been delivered (mirrors the server flag). */
+  reminderSent?: boolean
+  // Timestamp when the scheduled reminder was delivered.
+  deliveredAt?: string
   readAt?: string
   browserNotifiedAt?: string
   vaccineId?: string
@@ -86,7 +92,6 @@ export interface AppNotification {
   vaccineName?: string
   emoji?: string
   dueDate?: string
-  daysBefore?: number
 }
 
 export interface EmergencyInfo {
@@ -135,8 +140,14 @@ export interface Vaccine {
   emoji?: string
   /** Whether reminders are enabled for this entry. Older records omit it (treated as enabled). */
   reminder?: boolean
-  /** Preferred local time (HH:MM) for the 2-day and 1-day reminders. */
+  /** Local time (HH:MM) when the single exact reminder should fire. */
   reminderTime?: string
+  /** Exact UTC timestamp of the single scheduled reminder. */
+  scheduledFor?: string | null
+  /** True once the scheduled reminder has been claimed/delivered. */
+  reminderSent?: boolean
+  /** Timestamp when the reminder was delivered. */
+  deliveredAt?: string | null
 }
 
 /** One row of the vaccine schedule uploaded as CSV. An empty breed means all breeds. */

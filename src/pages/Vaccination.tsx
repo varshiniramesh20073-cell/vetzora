@@ -353,10 +353,10 @@ export default function Vaccination({
                 reminderTime: entry.reminderTime,
               })
               if (ok) {
-                const reminderNote = entry.reminder && entry.reminderTime
-                  ? ` Reminder set for ${formatTimeLabel(entry.reminderTime)} (2 days and 1 day before).`
-                  : ''
-                toast(`${entry.emoji ? `${entry.emoji} ` : ''}${entry.name} pinned for ${formatDate(entry.dueDate)}.${reminderNote}`)
+                const when = entry.reminder && entry.reminderTime
+                  ? ` for ${formatDate(entry.dueDate)} at ${formatTimeLabel(entry.reminderTime)}`
+                  : ` for ${formatDate(entry.dueDate)}`
+                toast(`Your pinned date is set${when}.`)
                 closePrompt()
               }
               return ok
@@ -390,7 +390,10 @@ export default function Vaccination({
                 reminderTime: entry.reminderTime ?? '',
               })
               if (!ok) return false
-              toast(`${entry.emoji ? `${entry.emoji} ` : ''}${entry.name} saved for ${formatDate(entry.dueDate)}`)
+              const when = entry.reminder && entry.reminderTime
+                ? ` for ${formatDate(entry.dueDate)} at ${formatTimeLabel(entry.reminderTime)}`
+                : ` for ${formatDate(entry.dueDate)}`
+              toast(`${entry.name} updated${when}.`)
               setEditingVaccine(null)
               return true
             }}
@@ -657,7 +660,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
               {isValidReminderTime(savedPreferred) ? ' (your saved time)' : ' (saved for future entries)'}
             </p>
           ) : (
-            <Field label="Reminder time" hint="Reminders arrive at this time 2 days and 1 day before the date.">
+            <Field label="Reminder time" hint="One reminder fires at this exact time on the selected date.">
               <input
                 type="time"
                 className="input"

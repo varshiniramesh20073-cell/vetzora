@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AppNotification } from '../types'
 import { api } from '../lib/api'
 import {
@@ -8,8 +8,10 @@ import {
   isNotificationDelivered,
   isNotificationUnread,
   loadNotifications,
+  loadPendingReminderClaims,
   requestBrowserNotificationPermission,
   saveNotifications,
+  savePendingReminderClaims,
   showBrowserNotification,
   syncVaccineReminders,
   type BrowserNotificationPermission,
@@ -37,15 +39,63 @@ export function useNotifications() {
 
 /** Mount inside PetProvider so vaccine reminders stay in sync with the user's pets/vaccines. */
 export function NotificationProvider({ userId, children }: { userId: string; children: ReactNode }) {
-  const { pets, vaccines } = usePets()
+  const { pets, vaccines, claimVaccineReminder } = usePets()
   const [today, setToday] = useState(todayISO)
   const [localNotifications, setLocalNotifications] = useState<AppNotification[]>(() => loadNotifications(userId))
   // Server-stored notifications (for example comments on the user's newborn alerts).
   const [remoteNotifications, setRemoteNotifications] = useState<AppNotification[]>([])
   const [permission, setPermission] = useState<BrowserNotificationPermission>(() => getBrowserNotificationPermission())
   const [checkTick, setCheckTick] = useState(0)
+  const claimingRef = useRef(new Set<string>())
+  const claimReminderRef = useRef(claimVaccineReminder)
+  claimReminderRef.current = claimVaccineReminder
+  const localNotificationsRef = useRef(localNotifications)
+  localNotificationsRef.current = localNotifications
+  const pendingClaimsRef = useRef<Set<string>>(new Set(loadPendingReminderClaims(userId)))
+  const flushingClaimsRef = useRef<Set<string>>(new Set())
+  const mountedRef = useRef(true)
 
-  // Sync scheduled 2-day / 1-day vaccine reminders whenever the calendar data or date changes.
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const queueReminderClaim = useCallback((vaccineId: string) => {
+    if (!vaccineId) return
+    pendingClaimsRef.current.add(vaccineId)
+    savePendingReminderClaims(userId, [...pendingClaimsRef.current])
+  }, [userId])
+
+  useEffect(() => {
+    pendingClaimsRef.current = new Set(loadPendingReminderClaims(userId))
+    flushingClaimsRef.current.clear()
+  }, [userId])
+
+  // Retry server delivery claims that failed while offline (including dismissing a
+  // future reminder without a connection) so no other tab/device can deliver it again.
+  useEffect(() => {
+    const pending = [...pendingClaimsRef.current].filter((id) => !flushingClaimsRef.current.has(id))
+    if (pending.length === 0) return
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
+    void (async () => {
+      for (const vaccineId of pending) {
+        if (!mountedRef.current) return
+        if (flushingClaimsRef.current.has(vaccineId)) continue
+        flushingClaimsRef.current.add(vaccineId)
+        try {
+          const result = await claimReminderRef.current(vaccineId)
+          if (result) {
+            pendingClaimsRef.current.delete(vaccineId)
+            savePendingReminderClaims(userId, [...pendingClaimsRef.current])
+          }
+        } finally {
+          flushingClaimsRef.current.delete(vaccineId)
+        }
+      }
+    })()
+  }, [vaccines, localNotifications, checkTick, userId])
+
+  // Sync one exact-time reminder per pinned calendar entry whenever data/date changes.
   useEffect(() => {
     const next = syncVaccineReminders(userId, vaccines, pets, today)
     if (next) setLocalNotifications(next)
@@ -139,31 +189,100 @@ export function NotificationProvider({ userId, children }: { userId: string; chi
     }
   }, [checkNow])
 
-  // Deliver due notifications through the browser Notification API when allowed.
+  // Wake exactly at the next scheduled future reminder, in addition to the minute
+  // safety check. checkTick re-arms the timer after very long delays and after any
+  // wake that lands a fraction before the exact scheduled instant.
   useEffect(() => {
-    if (permission !== 'granted') return
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return
-    const due = localNotifications.filter((n) => isNotificationDelivered(n, today) && !n.browserNotifiedAt)
+    const now = Date.now()
+    const nextAt = localNotifications
+      .filter((n) => n.kind === 'vaccine' && !n.reminderSent && !n.deliveredAt && n.scheduledFor)
+      .map((n) => Date.parse(n.scheduledFor as string))
+      .filter((time) => Number.isFinite(time) && time > now)
+      .sort((a, b) => a - b)[0]
+    if (nextAt === undefined) return
+    const delay = Math.min(Math.max(nextAt - Date.now(), 1), 2_147_000_000)
+    const timer = window.setTimeout(checkNow, delay)
+    return () => window.clearTimeout(timer)
+  }, [localNotifications, checkNow, checkTick])
+
+  // Deliver due notifications once: calendar/vaccine reminders mark themselves sent
+  // locally and atomically on the server, then optionally show one browser alert.
+  useEffect(() => {
+    const now = Date.now()
+    const due = localNotifications.filter((n) => {
+      if (n.kind === 'vaccine') {
+        return !n.reminderSent && !n.deliveredAt && isNotificationDelivered(n, today, undefined, now)
+      }
+      return isNotificationDelivered(n, today, undefined, now) && !n.browserNotifiedAt
+    })
     if (due.length === 0) return
 
-    let cancelled = false
-    void (async () => {
-      const sentIds = new Set<string>()
-      for (const notification of due) {
-        if (cancelled) return
-        if (await showBrowserNotification(notification)) sentIds.add(notification.id)
-      }
-      if (cancelled || sentIds.size === 0) return
-      const stamp = new Date().toISOString()
+    const updateLocal = (id: string, update: (n: AppNotification) => AppNotification) => {
       setLocalNotifications((previous) => {
-        const next = previous.map((n) => (sentIds.has(n.id) ? { ...n, browserNotifiedAt: stamp } : n))
+        let changed = false
+        const next = previous.map((n) => {
+          if (n.id !== id) return n
+          const updated = update(n)
+          if (updated !== n) changed = true
+          return updated
+        })
+        if (!changed) return previous
         saveNotifications(userId, next)
         return next
       })
-    })()
+    }
 
-    return () => { cancelled = true }
-  }, [localNotifications, permission, today, checkTick, userId])
+    void (async () => {
+      for (const notification of due) {
+        if (!mountedRef.current) return
+        if (claimingRef.current.has(notification.id)) continue
+
+        if (notification.kind === 'vaccine') {
+          claimingRef.current.add(notification.id)
+          try {
+            const claim = notification.vaccineId
+              ? await claimReminderRef.current(notification.vaccineId)
+              : null
+            // A failed/offline claim is queued for retry so the server still records delivery.
+            if (notification.vaccineId && claim === null) queueReminderClaim(notification.vaccineId)
+            // claimed === false means another tab/device already delivered this exact reminder.
+            const claimedElsewhere = claim?.claimed === false
+            const stamp = new Date().toISOString()
+            let browserShown = false
+            if (!claimedElsewhere && permission === 'granted') {
+              browserShown = await showBrowserNotification(notification)
+            }
+            if (!mountedRef.current) return
+            updateLocal(notification.id, (n) => ({
+              ...n,
+              reminderSent: true,
+              deliveredAt: n.deliveredAt ?? stamp,
+              browserNotifiedAt: claimedElsewhere
+                ? (n.browserNotifiedAt ?? stamp)
+                : (browserShown ? stamp : n.browserNotifiedAt),
+              readAt: claimedElsewhere ? (n.readAt ?? stamp) : n.readAt,
+            }))
+          } finally {
+            claimingRef.current.delete(notification.id)
+          }
+          continue
+        }
+
+        if (permission !== 'granted') continue
+        claimingRef.current.add(notification.id)
+        try {
+          const shown = await showBrowserNotification(notification)
+          if (!mountedRef.current) return
+          if (shown) {
+            const stamp = new Date().toISOString()
+            updateLocal(notification.id, (n) => (n.browserNotifiedAt ? n : { ...n, browserNotifiedAt: stamp }))
+          }
+        } finally {
+          claimingRef.current.delete(notification.id)
+        }
+      }
+    })()
+  }, [localNotifications, permission, today, checkTick, userId, queueReminderClaim])
 
   const markRead = useCallback((id: string) => {
     const stamp = new Date().toISOString()
@@ -213,6 +332,14 @@ export function NotificationProvider({ userId, children }: { userId: string; chi
       void api(`/notifications/${encodeURIComponent(id)}`, 'DELETE').catch(() => {})
       return
     }
+    const local = localNotificationsRef.current.find((n) => n.id === id)
+    // Dismissing a future calendar reminder cancels it so no tab/device can fire it later.
+    if (local?.kind === 'vaccine' && local.vaccineId && !local.reminderSent && !local.deliveredAt) {
+      const vaccineId = local.vaccineId
+      void claimReminderRef.current(vaccineId).then((result) => {
+        if (!result) queueReminderClaim(vaccineId)
+      })
+    }
     setLocalNotifications((previous) => {
       if (!previous.some((n) => n.id === id)) return previous
       const next = previous.filter((n) => n.id !== id)
@@ -220,7 +347,7 @@ export function NotificationProvider({ userId, children }: { userId: string; chi
       dismissNotification(userId, id)
       return next
     })
-  }, [remoteNotifications, userId])
+  }, [remoteNotifications, userId, queueReminderClaim])
 
   const requestPermission = useCallback(async () => {
     const result = await requestBrowserNotificationPermission()

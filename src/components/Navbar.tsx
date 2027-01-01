@@ -298,7 +298,7 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                 {permission === 'default' && (
                   <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-brand-100 bg-brand-50 px-3 py-2.5">
                     <p className="text-xs leading-relaxed text-ink-700">
-                      Get browser alerts 2 days and 1 day before a calendar entry is due.
+                      Get browser alerts once at the exact reminder time you set for a calendar entry.
                     </p>
                     <button
                       type="button"
