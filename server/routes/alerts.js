@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { Alert, User } from '../models.js'
-import { requireAuth } from '../middleware.js'
+import { requireAuth } from '../authMiddleware.js'
 
 const r = Router()
 r.use(requireAuth)
