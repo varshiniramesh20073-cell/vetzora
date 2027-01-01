@@ -27,7 +27,8 @@ export function addDaysISO(iso: string, delta: number) {
 function isNotification(value: unknown): value is AppNotification {
   if (!value || typeof value !== 'object') return false
   const n = value as Partial<AppNotification>
-  return typeof n.id === 'string' && (n.kind === 'welcome' || n.kind === 'vaccine' || n.kind === 'alert_comment') &&
+  return typeof n.id === 'string' &&
+    (n.kind === 'welcome' || n.kind === 'vaccine' || n.kind === 'alert_comment' || n.kind === 'post_comment') &&
     typeof n.title === 'string' && typeof n.message === 'string' && typeof n.createdAt === 'string'
 }
 
@@ -306,7 +307,7 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserNot
 function notificationUrl(notification: AppNotification) {
   const route = notification.kind === 'welcome'
     ? 'addpet'
-    : notification.kind === 'alert_comment'
+    : notification.kind === 'alert_comment' || notification.kind === 'post_comment'
       ? 'community'
       : 'vaccination'
   return `${window.location.origin}${import.meta.env.BASE_URL}#/${route}`

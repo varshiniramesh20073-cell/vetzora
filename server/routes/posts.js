@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
-import { Post, User } from '../models.js'
+import { Notification, Post, User } from '../models.js'
 import { requireAuth } from '../authMiddleware.js'
 import { accountTypeOf } from '../roles.js'
 import { canManageContent } from '../contentOwnership.js'
@@ -10,6 +10,41 @@ const r = Router()
 r.use(requireAuth)
 
 const publicRoleOf = (user) => (accountTypeOf(user) === 'farmer' ? 'farmer' : 'pet_owner')
+
+const snippet = (text) => (text.length > 140 ? `${text.slice(0, 137)}…` : text)
+
+/**
+ * Creates one persisted notification for the post owner when somebody else comments.
+ * `dedupeKey` makes retries of the same saved comment idempotent (never two notifications).
+ */
+async function notifyPostOwner(post, comment, actor) {
+  const ownerId = post?.authorId ? String(post.authorId) : ''
+  const actorId = String(actor._id)
+  const commentId = comment?._id ? String(comment._id) : (comment?.id ? String(comment.id) : '')
+  if (!ownerId || !commentId || ownerId === actorId) return
+  const dedupeKey = `post_comment:${post._id}:${commentId}:${ownerId}`
+  try {
+    await Notification.updateOne(
+      { dedupeKey },
+      {
+        $setOnInsert: {
+          userId: ownerId,
+          kind: 'post_comment',
+          title: `${actor.name} commented on your post`,
+          message: snippet(comment.text ?? ''),
+          postId: String(post._id),
+          commentId,
+          actorName: actor.name,
+          dedupeKey,
+        },
+      },
+      { upsert: true },
+    )
+  } catch (err) {
+    // A notification failure must never block the comment itself; E11000 means it already exists.
+    if (!isDuplicateKeyError(err)) console.warn('[posts/notification]', err?.message ?? err)
+  }
+}
 
 async function serializePost(post) {
   const data = typeof post.toJSON === 'function' ? post.toJSON() : post
@@ -97,6 +132,7 @@ async function deletePost(req, res) {
   }
   // Comments are embedded in the post, so deleting it removes them as well.
   await Post.deleteOne({ _id: post._id })
+  await Notification.deleteMany({ postId: String(post._id) })
   res.json({ ok: true, id: String(post._id) })
 }
 
@@ -124,16 +160,38 @@ r.post('/:id/comments', async (req, res) => {
   if (!user) return res.status(401).json({ error: 'Please log in again.' })
 
   const filter = { _id: req.params.id }
+  const commentId = new mongoose.Types.ObjectId()
   // Atomic check + push: a retried request with the same key cannot add a second comment.
   if (requestId) filter['comments.clientRequestId'] = { $ne: requestId }
   const updated = await Post.findOneAndUpdate(
     filter,
-    { $push: { comments: { author: user.name, text, ...(requestId ? { clientRequestId: requestId } : {}) } } },
+    {
+      $push: {
+        comments: {
+          _id: commentId,
+          author: user.name,
+          authorId: String(user._id),
+          text,
+          ...(requestId ? { clientRequestId: requestId } : {}),
+        },
+      },
+    },
     { new: true },
   )
-  if (updated) return res.json(await serializePost(updated))
+  if (updated) {
+    const savedComment = updated.comments.find((c) => String(c._id) === String(commentId))
+      ?? { _id: commentId, text }
+    await notifyPostOwner(updated, savedComment, user)
+    return res.json(await serializePost(updated))
+  }
   const existing = await Post.findById(req.params.id)
   if (!existing) return res.status(404).json({ error: 'Post not found.' })
+  // Duplicate retry: the comment already exists from the first request, so do not add
+  // another notification (dedupeKey also protects against a notification that was missed).
+  if (requestId) {
+    const existingComment = existing.comments.find((c) => c.clientRequestId === requestId)
+    if (existingComment) await notifyPostOwner(existing, existingComment, user)
+  }
   res.json(await serializePost(existing))
 })
 

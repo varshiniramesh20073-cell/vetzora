@@ -203,11 +203,13 @@ r.get('/community', async (_req, res) => {
 
 r.delete('/posts/:id', async (req, res) => {
   await Post.deleteOne({ _id: req.params.id })
+  await Notification.deleteMany({ postId: String(req.params.id) })
   res.json({ ok: true })
 })
 
 r.delete('/posts/:id/comments/:commentId', async (req, res) => {
   await Post.updateOne({ _id: req.params.id }, { $pull: { comments: { _id: req.params.commentId } } })
+  await Notification.deleteMany({ postId: String(req.params.id), commentId: String(req.params.commentId) })
   res.json({ ok: true })
 })
 

@@ -8,6 +8,66 @@ import { requestIdFrom } from '../idempotency.js'
 const r = Router()
 r.use(requireAuth)
 
+const snippet = (text) => (text.length > 140 ? `${text.slice(0, 137)}…` : text)
+
+async function ensureNotification(doc, dedupeKey) {
+  try {
+    await Notification.updateOne(
+      { dedupeKey },
+      { $setOnInsert: { ...doc, dedupeKey } },
+      { upsert: true },
+    )
+  } catch (err) {
+    // A notification failure must never block the comment; E11000 means it already exists.
+    if (err?.code !== 11000) console.warn('[alerts/notification]', err?.message ?? err)
+  }
+}
+
+/** One notification per saved comment/reply + recipient (owner and reply parent author). */
+async function notifyAlertComment(alert, comment, actor) {
+  const alertId = String(alert._id)
+  const actorId = String(actor._id)
+  const commentId = comment?._id ? String(comment._id) : (comment?.id ? String(comment.id) : '')
+  if (!alertId || !commentId) return
+  const isReply = Boolean(comment.parentId)
+  const rootCommentId = isReply ? String(comment.parentId) : commentId
+  const ownerId = alert.authorId ? String(alert.authorId) : ''
+  const replyToAuthorId = comment.replyToAuthorId ? String(comment.replyToAuthorId) : ''
+  const base = {
+    kind: 'alert_comment',
+    message: snippet(comment.text ?? ''),
+    alertId,
+    commentId: rootCommentId,
+    replyId: isReply ? commentId : '',
+    actorName: actor.name,
+  }
+  const notified = new Set()
+  if (ownerId && ownerId !== actorId) {
+    notified.add(ownerId)
+    await ensureNotification(
+      {
+        ...base,
+        userId: ownerId,
+        title: isReply
+          ? `${actor.name} replied on your newborn alert`
+          : `${actor.name} commented on your newborn alert`,
+      },
+      `alert_comment:${alertId}:${commentId}:${ownerId}`,
+    )
+  }
+  // Reply notifications also go to the parent comment author when they are not the owner/actor.
+  if (isReply && replyToAuthorId && replyToAuthorId !== actorId && !notified.has(replyToAuthorId)) {
+    await ensureNotification(
+      {
+        ...base,
+        userId: replyToAuthorId,
+        title: `${actor.name} replied to your comment`,
+      },
+      `alert_comment:${alertId}:${commentId}:${replyToAuthorId}`,
+    )
+  }
+}
+
 // Always return the same shape, including comments for alerts created before comments existed.
 function serializeAlert(alert) {
   const data = typeof alert.toJSON === 'function' ? alert.toJSON() : alert
@@ -133,18 +193,24 @@ r.post('/:id/comments', async (req, res) => {
   // Replies are kept one level deep under the top-level comment, like Instagram threads.
   let storedParentId = null
   let replyToAuthor = ''
+  let replyToAuthorId = ''
   let parentObjectId = null
   if (parentId) {
     const parent = alert.comments.find((c) => String(c._id) === parentId)
     if (!parent) return res.status(400).json({ error: 'The comment you are replying to no longer exists.' })
     storedParentId = parent.parentId ? String(parent.parentId) : String(parent._id)
     replyToAuthor = parent.author ?? ''
+    replyToAuthorId = parent.authorId ? String(parent.authorId) : ''
     parentObjectId = parent._id
   }
 
   // Fast path for a retry after the first request already saved this comment/reply.
-  if (requestId && alert.comments.some((c) => c.clientRequestId === requestId)) {
-    return res.json(serializeAlert(alert))
+  if (requestId) {
+    const existingComment = alert.comments.find((c) => c.clientRequestId === requestId)
+    if (existingComment) {
+      await notifyAlertComment(alert, existingComment, user)
+      return res.json(serializeAlert(alert))
+    }
   }
 
   const commentId = new mongoose.Types.ObjectId()
@@ -159,9 +225,11 @@ r.post('/:id/comments', async (req, res) => {
         comments: {
           _id: commentId,
           author: user.name,
+          authorId: String(user._id),
           text,
           parentId: storedParentId,
           replyToAuthor,
+          replyToAuthorId,
           clientRequestId: requestId,
           createdAt: new Date(),
         },
@@ -172,8 +240,12 @@ r.post('/:id/comments', async (req, res) => {
   if (!updated) {
     const fresh = await Alert.findById(alert._id)
     if (!fresh) return res.status(404).json({ error: 'Alert not found.' })
-    if (requestId && fresh.comments.some((c) => c.clientRequestId === requestId)) {
-      return res.json(serializeAlert(fresh))
+    if (requestId) {
+      const existingComment = fresh.comments.find((c) => c.clientRequestId === requestId)
+      if (existingComment) {
+        await notifyAlertComment(fresh, existingComment, user)
+        return res.json(serializeAlert(fresh))
+      }
     }
     if (parentId && !fresh.comments.some((c) => String(c._id) === parentId)) {
       return res.status(400).json({ error: 'The comment you are replying to no longer exists.' })
@@ -181,30 +253,11 @@ r.post('/:id/comments', async (req, res) => {
     return res.status(409).json({ error: 'Could not add the comment. Please try again.' })
   }
 
-  const rootCommentId = storedParentId ?? String(commentId)
-  const isReply = Boolean(storedParentId)
-
-  // Tell the alert owner somebody else commented or replied (never for their own comment).
-  if (updated.authorId && String(updated.authorId) !== String(user._id)) {
-    try {
-      await Notification.create({
-        userId: updated.authorId,
-        kind: 'alert_comment',
-        title: isReply
-          ? `${user.name} replied on your newborn alert`
-          : `${user.name} commented on your newborn alert`,
-        message: text.length > 140 ? `${text.slice(0, 137)}…` : text,
-        alertId: String(updated._id),
-        commentId: String(rootCommentId),
-        replyId: isReply ? String(commentId) : '',
-        actorName: user.name,
-      })
-    } catch (err) {
-      // A notification failure must never block the comment itself.
-      console.warn('[alerts/notification]', err?.message ?? err)
-    }
-  }
-
+  await notifyAlertComment(
+    updated,
+    { _id: commentId, text, parentId: storedParentId, replyToAuthorId },
+    user,
+  )
   res.json(serializeAlert(updated))
 })
 

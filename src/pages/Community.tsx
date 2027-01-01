@@ -22,9 +22,13 @@ import type { AlertComment, LitterAlert, PetType, Post } from '../types'
 import { initials, timeAgo } from '../lib/utils'
 import {
   ALERT_FOCUS_EVENT,
+  POST_FOCUS_EVENT,
   consumePendingAlertFocus,
+  consumePendingPostFocus,
   peekPendingAlertFocus,
+  peekPendingPostFocus,
   type AlertFocusTarget,
+  type PostFocusTarget,
 } from '../lib/alertFocus'
 
 type CommunityTab = 'feed' | 'alerts' | 'store' | 'analyzer'
@@ -38,10 +42,19 @@ const SECTIONS: { key: CommunityTab; label: string; icon: LucideIcon }[] = [
 export default function Community() {
   const { user } = useAuth()
   const farmer = isFarmer(user)
-  // A notification click opens Newborn Alerts directly.
-  const [tab, setTab] = useState<CommunityTab>(() => (peekPendingAlertFocus() && !farmer ? 'alerts' : 'feed'))
+  // A notification click opens the Feed or Newborn Alerts section directly.
+  const [tab, setTab] = useState<CommunityTab>(() => {
+    if (peekPendingPostFocus()) return 'feed'
+    return peekPendingAlertFocus() && !farmer ? 'alerts' : 'feed'
+  })
   const sections = farmer ? SECTIONS.filter((section) => section.key !== 'alerts') : SECTIONS
   const activeTab = sections.some((section) => section.key === tab) ? tab : 'feed'
+
+  useEffect(() => {
+    const onPostFocus = () => setTab('feed')
+    window.addEventListener(POST_FOCUS_EVENT, onPostFocus)
+    return () => window.removeEventListener(POST_FOCUS_EVENT, onPostFocus)
+  }, [])
 
   useEffect(() => {
     if (farmer) return
@@ -108,11 +121,46 @@ function Feed() {
   const [sendingComment, setSendingComment] = useState(false)
   const commentLockRef = useRef(false)
   const commentRequestRef = useRef<PendingRequest | null>(null)
+  const [focus, setFocus] = useState<PostFocusState | null>(null)
+  const focusNonceRef = useRef(0)
 
   useEffect(() => {
     api<Post[]>('/posts').then(setPosts).catch((e) => { toast(errorText(e), 'error'); setPosts([]) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Open the post/comment thread selected from a notification.
+  useEffect(() => {
+    const applyTarget = (target: PostFocusTarget) => {
+      if (!target?.postId) return
+      setEditingId(null)
+      setEditText('')
+      setOpenId(target.postId)
+      setFocus({ ...target, nonce: ++focusNonceRef.current })
+    }
+    const pending = consumePendingPostFocus()
+    if (pending) applyTarget(pending)
+    const onFocusRequest = (event: Event) => {
+      const detail = (event as CustomEvent<PostFocusTarget>).detail
+      consumePendingPostFocus()
+      if (detail) applyTarget(detail)
+    }
+    window.addEventListener(POST_FOCUS_EVENT, onFocusRequest)
+    return () => window.removeEventListener(POST_FOCUS_EVENT, onFocusRequest)
+  }, [])
+
+  const postsReady = posts !== null
+  useEffect(() => {
+    if (!focus?.postId || !postsReady) return
+    const timer = window.setTimeout(() => {
+      const commentEl = focus.commentId ? document.getElementById(`post-comment-${focus.commentId}`) : null
+      const postEl = document.getElementById(`post-${focus.postId}`)
+      ;(commentEl ?? postEl)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 120)
+    return () => window.clearTimeout(timer)
+    // Only re-run when a new notification target arrives or posts finish loading.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.nonce, postsReady])
 
   if (!user) return null
   if (!posts) return <p className="py-10 text-center text-ink-500">Loading community...</p>
@@ -249,8 +297,14 @@ function Feed() {
         const editing = editingId === p.id
         const canManage = canManageCommunityItem(user, p.authorId)
         const postIsFarmer = p.authorRole === 'farmer' || (!p.authorRole && p.authorId === user.id && farmer)
+        const focusedPost = focus?.postId === p.id
         return (
-          <article key={p.id} style={{ animationDelay: `${Math.min(i, 5) * 60}ms` }} className="card animate-fade-up p-4 sm:p-5">
+          <article
+            key={p.id}
+            id={`post-${p.id}`}
+            style={{ animationDelay: `${Math.min(i, 5) * 60}ms` }}
+            className={`card animate-fade-up p-4 sm:p-5 ${focusedPost ? 'ring-2 ring-brand-400 ring-offset-2 ring-offset-white' : ''}`}
+          >
             <header className="flex items-start gap-3">
               <span className={`grid h-10 w-10 place-items-center rounded-full text-sm font-bold text-white ${farmer ? 'bg-brand-700' : 'bg-ink-900'}`}>{initials(p.author)}</span>
               <div className="min-w-0 flex-1">
@@ -317,9 +371,20 @@ function Feed() {
             </footer>
             {open && (
               <div className="mt-3 animate-slide-down space-y-2">
-                {p.comments.map((c) => (
-                  <p key={c.id} className="rounded-xl bg-ink-50 px-3 py-2 text-sm"><span className="font-semibold">{c.author}</span> {c.text}</p>
-                ))}
+                {p.comments.map((c) => {
+                  const focusedComment = focus?.postId === p.id && focus.commentId === c.id
+                  return (
+                    <p
+                      key={c.id}
+                      id={`post-comment-${c.id}`}
+                      className={`rounded-xl px-3 py-2 text-sm ${
+                        focusedComment ? 'bg-brand-50 ring-2 ring-brand-300' : 'bg-ink-50'
+                      }`}
+                    >
+                      <span className="font-semibold">{c.author}</span> {c.text}
+                    </p>
+                  )
+                })}
                 <div className="flex gap-2">
                   <input
                     className="input"
@@ -352,6 +417,10 @@ function Feed() {
 }
 
 interface AlertFocusState extends AlertFocusTarget {
+  nonce: number
+}
+
+interface PostFocusState extends PostFocusTarget {
   nonce: number
 }
 

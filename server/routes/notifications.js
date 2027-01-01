@@ -17,6 +17,7 @@ function serializeNotification(notification) {
     createdAt: iso(data.createdAt) ?? '',
     readAt: iso(data.readAt),
     alertId: data.alertId ?? undefined,
+    postId: data.postId ?? undefined,
     commentId: data.commentId ?? undefined,
     replyId: data.replyId || undefined,
     actorName: data.actorName ?? undefined,

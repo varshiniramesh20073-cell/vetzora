@@ -10,7 +10,7 @@ import { unviewedPinnedDateCount } from '../lib/calendarPins'
 import { isNotificationDelivered } from '../lib/notifications'
 import { formatDate, formatTimeLabel, timeAgo } from '../lib/utils'
 import { homeRouteFor, isFarmer } from '../lib/roles'
-import { requestAlertFocus } from '../lib/alertFocus'
+import { requestAlertFocus, requestPostFocus } from '../lib/alertFocus'
 import type { Route } from '../hooks/useRoute'
 import type { AppNotification } from '../types'
 
@@ -129,10 +129,16 @@ function AuthedNavbar({ route, onNavigate }: Props) {
     try { await requestPermission() } finally { setAskingPermission(false) }
   }
 
-  const openAlertNotification = (n: AppNotification) => {
-    if (n.kind !== 'alert_comment' || !n.alertId) return
-    markRead(n.id)
-    requestAlertFocus({ alertId: n.alertId, commentId: n.commentId, replyId: n.replyId })
+  const openCommunityNotification = (n: AppNotification) => {
+    if (n.kind === 'alert_comment' && n.alertId) {
+      markRead(n.id)
+      requestAlertFocus({ alertId: n.alertId, commentId: n.commentId, replyId: n.replyId })
+    } else if (n.kind === 'post_comment' && n.postId) {
+      markRead(n.id)
+      requestPostFocus({ postId: n.postId, commentId: n.commentId })
+    } else {
+      return
+    }
     setNotif(false)
     onNavigate('community')
   }
@@ -331,22 +337,24 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                       const delivered = isNotificationDelivered(n)
                       const unread = delivered && !n.readAt
                       const opensAlert = n.kind === 'alert_comment' && Boolean(n.alertId)
+                      const opensPost = n.kind === 'post_comment' && Boolean(n.postId)
+                      const opensTarget = opensAlert || opensPost
                       return (
                         <li
                           key={n.id}
-                          role={opensAlert ? 'button' : undefined}
-                          tabIndex={opensAlert ? 0 : undefined}
-                          onClick={opensAlert ? () => openAlertNotification(n) : undefined}
-                          onKeyDown={opensAlert ? (e) => {
+                          role={opensTarget ? 'button' : undefined}
+                          tabIndex={opensTarget ? 0 : undefined}
+                          onClick={opensTarget ? () => openCommunityNotification(n) : undefined}
+                          onKeyDown={opensTarget ? (e) => {
                             if (e.target !== e.currentTarget) return
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault()
-                              openAlertNotification(n)
+                              openCommunityNotification(n)
                             }
                           } : undefined}
                           className={`rounded-2xl border p-3 transition ${
                             unread ? 'border-brand-100 bg-brand-50/50' : 'border-ink-100 bg-white'
-                          } ${opensAlert ? 'cursor-pointer hover:border-brand-300 hover:bg-brand-50/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400' : ''}`}
+                          } ${opensTarget ? 'cursor-pointer hover:border-brand-300 hover:bg-brand-50/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400' : ''}`}
                         >
                           <div className="flex items-start gap-2.5">
                             <span className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
@@ -356,7 +364,7 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                                 ? <Clock className="h-4 w-4" />
                                 : n.kind === 'welcome'
                                   ? <PawPrint className="h-4 w-4" />
-                                  : n.kind === 'alert_comment'
+                                  : n.kind === 'alert_comment' || n.kind === 'post_comment'
                                     ? <MessageCircle className="h-4 w-4" />
                                     : n.emoji
                                       ? <span className="text-base leading-none" aria-hidden>{n.emoji}</span>
@@ -371,13 +379,16 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                               {opensAlert && (
                                 <p className="mt-1 text-[11px] font-semibold text-brand-600">Open alert &amp; replies</p>
                               )}
+                              {opensPost && (
+                                <p className="mt-1 text-[11px] font-semibold text-brand-600">Open post &amp; comments</p>
+                              )}
                               <div className="mt-2 flex items-center justify-between gap-2">
                                 <span className="text-[11px] font-medium text-ink-500">
                                   {!delivered
                                     ? `Scheduled for ${formatDate(n.remindOn ?? '')}${n.remindTime ? `, ${formatTimeLabel(n.remindTime)}` : ''}`
                                     : n.kind === 'vaccine' && n.dueDate
                                       ? `Due ${formatDate(n.dueDate)}${n.remindTime ? `, ${formatTimeLabel(n.remindTime)}` : ''}`
-                                      : n.kind === 'alert_comment'
+                                      : n.kind === 'alert_comment' || n.kind === 'post_comment'
                                         ? timeAgo(n.createdAt)
                                         : 'Just now'}
                                 </span>

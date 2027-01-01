@@ -63,12 +63,14 @@ export interface User {
 
 export interface AppNotification {
   id: string
-  kind: 'welcome' | 'vaccine' | 'alert_comment'
+  kind: 'welcome' | 'vaccine' | 'alert_comment' | 'post_comment'
   title: string
   message: string
   createdAt: string
   /** Newborn alert notification target: the alert and comment thread to open. */
   alertId?: string
+  /** Feed post notification target: the post and comment to open. */
+  postId?: string
   commentId?: string
   replyId?: string
   actorName?: string
