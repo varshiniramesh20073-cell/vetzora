@@ -230,5 +230,29 @@ activitySchema.index({ ownerId: 1, createdAt: 1 })
 
 export const Activity = model('Activity', activitySchema)
 
+// Follow relationship between two accounts. The unique compound index stops duplicate follows.
+const followSchema = new Schema({
+  followerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  followingId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+}, opts)
+followSchema.index({ followerId: 1, followingId: 1 }, { unique: true })
+followSchema.index({ followingId: 1 })
+
+export const Follow = model('Follow', followSchema)
+
+// One-to-one direct message between two accounts. Persisted in MongoDB.
+const messageSchema = new Schema({
+  senderId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  recipientId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  text: { type: String, required: true, maxlength: 1000 },
+  readAt: { type: Date, default: null },
+  // Client-generated key so retried or double-clicked sends never create duplicate messages.
+  clientRequestId: { type: String, unique: true, sparse: true },
+}, opts)
+messageSchema.index({ senderId: 1, recipientId: 1, createdAt: 1 })
+messageSchema.index({ recipientId: 1, readAt: 1 })
+
+export const Message = model('Message', messageSchema)
+
 // Remembers one-time jobs, so deleted starter products do not come back on restart.
 export const Flag = model('Flag', new Schema({ _id: String }))

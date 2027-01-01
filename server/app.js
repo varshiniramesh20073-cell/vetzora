@@ -16,6 +16,7 @@ import admin from './routes/admin.js'
 import products from './routes/products.js'
 import activities from './routes/activities.js'
 import vaccineRules from './routes/vaccineRules.js'
+import social from './routes/social.js'
 import { connectDb } from './db.js'
 import { seedIfEmpty } from './seed.js'
 export function createApp() {
@@ -54,6 +55,7 @@ export function createApp() {
   app.use('/api/products', products)
   app.use('/api/activities', activities)
   app.use('/api/vaccine-rules', vaccineRules)
+  app.use('/api/social', social)
   
   const petCareChatLimiter = rateLimit({
     windowMs: 60 * 1000,

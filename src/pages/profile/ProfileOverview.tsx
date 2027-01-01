@@ -1,4 +1,5 @@
 import { CalendarClock, Syringe, PawPrint, ShoppingCart } from 'lucide-react'
+import FollowStats from '../../components/FollowStats'
 import { useAuth } from '../../context/AuthContext'
 import { useCart } from '../../context/CartContext'
 import { usePets } from '../../context/PetContext'
@@ -30,6 +31,8 @@ export default function ProfileOverview({ onNavigate }: { onNavigate: (r: Route)
           Member since {formatDate(user.createdAt.slice(0, 10))} · {user.city || 'Your city'}
         </p>
       </div>
+
+      <FollowStats onNavigate={onNavigate} />
 
       <div className="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
         {stats.map((s) => (

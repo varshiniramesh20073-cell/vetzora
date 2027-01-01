@@ -164,6 +164,8 @@ export interface VaccineRule {
 export interface PostComment {
   id: string
   author: string
+  /** Account that wrote the comment, used for the Follow button. */
+  authorId?: string
   text: string
 }
 
@@ -183,6 +185,8 @@ export interface Post {
 export interface AlertComment {
   id: string
   author: string
+  /** Account that wrote the comment/reply, used for the Follow button. */
+  authorId?: string
   text: string
   createdAt: string
   /** Set on replies: the top-level comment id this reply belongs to. */
@@ -202,6 +206,36 @@ export interface LitterAlert {
   /** Account that posted the alert; used for edit/delete ownership checks. */
   authorId?: string
   comments?: AlertComment[]
+}
+
+export interface SocialUser {
+  id: string
+  name: string
+  avatar?: string
+  role: SignupRole
+  isFollowing?: boolean
+  isFollower?: boolean
+}
+
+export interface DirectMessage {
+  id: string
+  senderId: string
+  recipientId: string
+  text: string
+  createdAt: string
+  readAt?: string | null
+}
+
+export interface Conversation {
+  user: SocialUser
+  lastMessage: {
+    id: string
+    text: string
+    senderId: string
+    createdAt: string
+    readAt?: string | null
+  } | null
+  unread: number
 }
 
 export type ProductCategory = 'Food' | 'Toys' | 'Care' | 'Beds' | 'Wear'

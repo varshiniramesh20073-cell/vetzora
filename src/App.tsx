@@ -8,6 +8,7 @@ import FeatureTour from './components/FeatureTour'
 import { useAuth } from './context/AuthContext'
 import { PetProvider } from './context/PetContext'
 import { NotificationProvider } from './context/NotificationContext'
+import { SocialProvider } from './context/SocialContext'
 import { CartProvider } from './context/CartContext'
 import { replaceRouteUrl, useRoute, type Route } from './hooks/useRoute'
 import { useSwipeNavigation } from './hooks/useSwipeNavigation'
@@ -205,11 +206,13 @@ export default function App() {
 
   return (
     <PetProvider key={user.id} userId={user.id}>
-      <NotificationProvider userId={user.id}>
-        <CartProvider userId={user.id}>
-          <Shell tourActive={tourActive} onTourFinished={() => setTourUserId(null)} />
-        </CartProvider>
-      </NotificationProvider>
+      <SocialProvider>
+        <NotificationProvider userId={user.id}>
+          <CartProvider userId={user.id}>
+            <Shell tourActive={tourActive} onTourFinished={() => setTourUserId(null)} />
+          </CartProvider>
+        </NotificationProvider>
+      </SocialProvider>
     </PetProvider>
   )
 }

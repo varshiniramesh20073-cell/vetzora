@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Baby, Heart, Loader2, MapPin, MessageCircle, Pencil, Plus, Send, ShoppingBag, Sparkles, Trash2, type LucideIcon } from 'lucide-react'
+import { Baby, Heart, Loader2, MapPin, MessageCircle, MessageSquare, Pencil, Plus, Send, ShoppingBag, Sparkles, Trash2, type LucideIcon } from 'lucide-react'
 import Modal from '../components/Modal'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Field from '../components/Field'
 import PetAvatar from '../components/PetAvatar'
+import FollowButton from '../components/FollowButton'
+import { useSocial } from '../context/SocialContext'
+import { MESSAGE_FOCUS_EVENT, peekPendingChat } from '../lib/messageFocus'
 import Store from './Store'
 import AIAnalyzer from './AIAnalyzer'
+import Messages from './community/Messages'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import { api, apiPostIdempotent, errorText, makeClientRequestId } from '../lib/api'
@@ -31,20 +35,23 @@ import {
   type PostFocusTarget,
 } from '../lib/alertFocus'
 
-type CommunityTab = 'feed' | 'alerts' | 'store' | 'analyzer'
+type CommunityTab = 'feed' | 'alerts' | 'store' | 'analyzer' | 'messages'
 const SECTIONS: { key: CommunityTab; label: string; icon: LucideIcon }[] = [
   { key: 'feed', label: 'Feed', icon: MessageCircle },
   { key: 'alerts', label: 'Newborn Alerts', icon: Baby },
   { key: 'store', label: 'Store', icon: ShoppingBag },
   { key: 'analyzer', label: 'AI Analyzer', icon: Sparkles },
+  { key: 'messages', label: 'Messages', icon: MessageSquare },
 ]
 
 export default function Community() {
   const { user } = useAuth()
+  const { unread } = useSocial()
   const farmer = isFarmer(user)
   // A notification click opens the Feed or Newborn Alerts section directly.
   const [tab, setTab] = useState<CommunityTab>(() => {
     if (peekPendingPostFocus()) return 'feed'
+    if (peekPendingChat()) return 'messages'
     return peekPendingAlertFocus() && !farmer ? 'alerts' : 'feed'
   })
   const sections = farmer ? SECTIONS.filter((section) => section.key !== 'alerts') : SECTIONS
@@ -62,6 +69,12 @@ export default function Community() {
     window.addEventListener(ALERT_FOCUS_EVENT, onFocusRequest)
     return () => window.removeEventListener(ALERT_FOCUS_EVENT, onFocusRequest)
   }, [farmer])
+
+  useEffect(() => {
+    const onChatFocus = () => setTab('messages')
+    window.addEventListener(MESSAGE_FOCUS_EVENT, onChatFocus)
+    return () => window.removeEventListener(MESSAGE_FOCUS_EVENT, onChatFocus)
+  }, [])
 
   return (
     <div className="container-x py-10">
@@ -87,6 +100,9 @@ export default function Community() {
           >
             <Icon className="h-4 w-4 shrink-0" />
             {label}
+            {key === 'messages' && unread > 0 && (
+              <span className="grid h-5 min-w-5 place-items-center rounded-full bg-orange-500 px-1.5 text-[10px] font-bold text-white" aria-label={`${unread} unread messages`}>{unread}</span>
+            )}
           </button>
         ))}
       </div>
@@ -95,6 +111,7 @@ export default function Community() {
         {activeTab === 'alerts' && <Alerts />}
         {activeTab === 'store' && <Store embedded />}
         {activeTab === 'analyzer' && <AIAnalyzer embedded />}
+        {activeTab === 'messages' && <Messages />}
       </div>
     </div>
   )
@@ -308,7 +325,10 @@ function Feed() {
             <header className="flex items-start gap-3">
               <span className={`grid h-10 w-10 place-items-center rounded-full text-sm font-bold text-white ${farmer ? 'bg-brand-700' : 'bg-ink-900'}`}>{initials(p.author)}</span>
               <div className="min-w-0 flex-1">
-                <p className="truncate font-semibold">{p.author}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="truncate font-semibold">{p.author}</p>
+                  <FollowButton userId={p.authorId} size="xs" />
+                </div>
                 <p className="text-xs text-ink-500">{timeAgo(p.time)}</p>
               </div>
               <div className="flex shrink-0 flex-col items-end">
@@ -381,7 +401,11 @@ function Feed() {
                         focusedComment ? 'bg-brand-50 ring-2 ring-brand-300' : 'bg-ink-50'
                       }`}
                     >
-                      <span className="font-semibold">{c.author}</span> {c.text}
+                      <span className="inline-flex flex-wrap items-center gap-1.5 align-middle">
+                        <span className="font-semibold">{c.author}</span>
+                        <FollowButton userId={c.authorId} size="xs" />
+                      </span>{' '}
+                      {c.text}
                     </p>
                   )
                 })}
@@ -586,8 +610,11 @@ function AlertCard({
           isTarget ? 'ring-2 ring-brand-300' : ''
         }`}
       >
-        <div className="flex items-baseline justify-between gap-2">
-          <span className="truncate font-semibold">{c.author}</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-semibold">{c.author}</span>
+            <FollowButton userId={c.authorId} size="xs" />
+          </div>
           {c.createdAt && <span className="shrink-0 text-[11px] text-ink-500">{timeAgo(c.createdAt)}</span>}
         </div>
         <p className="mt-0.5 whitespace-pre-wrap break-words text-ink-700">
@@ -641,7 +668,10 @@ function AlertCard({
       </div>
       <h3 className="mt-4 text-lg font-bold">{alert.count} {alert.breed} {alert.petType === 'Other' ? 'pets' : `${alert.petType.toLowerCase()}${alert.count > 1 ? 's' : ''}`}</h3>
       <p className="mt-1 flex items-center gap-1.5 text-sm text-ink-500"><MapPin className="h-3.5 w-3.5" /> {alert.city}</p>
-      <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-500"><Baby className="h-3.5 w-3.5" /> Born {timeAgo(alert.date)} · by {alert.author}</p>
+      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-500">
+        <span className="flex items-center gap-1.5"><Baby className="h-3.5 w-3.5" /> Born {timeAgo(alert.date)} · by {alert.author}</span>
+        <FollowButton userId={alert.authorId} size="xs" />
+      </div>
 
       <section className="mt-4 border-t border-ink-100 pt-3" aria-label={`Comments on the ${alert.breed} litter`}>
         <p className="flex items-center gap-1.5 text-sm font-semibold">

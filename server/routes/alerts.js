@@ -76,6 +76,7 @@ function serializeAlert(alert) {
     comments: (Array.isArray(data.comments) ? data.comments : []).map((comment) => ({
       id: String(comment.id ?? comment._id ?? ''),
       author: comment.author ?? '',
+      authorId: comment.authorId ? String(comment.authorId) : '',
       text: comment.text ?? '',
       createdAt: comment.createdAt instanceof Date
         ? comment.createdAt.toISOString()
