@@ -2,7 +2,7 @@ import path from 'node:path'
 import { Router } from 'express'
 import multer from 'multer'
 import rateLimit from 'express-rate-limit'
-import { requireAuth } from '../middleware.js'
+import { requireAuth } from '../authMiddleware.js'
 import { AiError, MAX_ANALYZE_PROMPT_CHARS, analyzePetVideo, chatAboutVetzora } from '../gemini.js'
 
 export const MAX_VIDEO_BYTES = 25 * 1024 * 1024
