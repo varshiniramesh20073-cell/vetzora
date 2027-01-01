@@ -1,5 +1,5 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Baby, Heart, MapPin, MessageCircle, Plus, Send, ShoppingBag, Sparkles, type LucideIcon } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Baby, Heart, Loader2, MapPin, MessageCircle, Plus, Send, ShoppingBag, Sparkles, type LucideIcon } from 'lucide-react'
 import Modal from '../components/Modal'
 import Field from '../components/Field'
 import PetAvatar from '../components/PetAvatar'
@@ -10,8 +10,14 @@ import { useToast } from '../context/ToastContext'
 import { api, errorText } from '../lib/api'
 import { isFarmer } from '../lib/roles'
 import { PET_TYPES } from '../data'
-import type { LitterAlert, PetType, Post } from '../types'
+import type { AlertComment, LitterAlert, PetType, Post } from '../types'
 import { initials, timeAgo } from '../lib/utils'
+import {
+  ALERT_FOCUS_EVENT,
+  consumePendingAlertFocus,
+  peekPendingAlertFocus,
+  type AlertFocusTarget,
+} from '../lib/alertFocus'
 
 type CommunityTab = 'feed' | 'alerts' | 'store' | 'analyzer'
 const SECTIONS: { key: CommunityTab; label: string; icon: LucideIcon }[] = [
@@ -24,9 +30,17 @@ const SECTIONS: { key: CommunityTab; label: string; icon: LucideIcon }[] = [
 export default function Community() {
   const { user } = useAuth()
   const farmer = isFarmer(user)
-  const [tab, setTab] = useState<CommunityTab>('feed')
+  // A notification click opens Newborn Alerts directly.
+  const [tab, setTab] = useState<CommunityTab>(() => (peekPendingAlertFocus() && !farmer ? 'alerts' : 'feed'))
   const sections = farmer ? SECTIONS.filter((section) => section.key !== 'alerts') : SECTIONS
   const activeTab = sections.some((section) => section.key === tab) ? tab : 'feed'
+
+  useEffect(() => {
+    if (farmer) return
+    const onFocusRequest = () => setTab('alerts')
+    window.addEventListener(ALERT_FOCUS_EVENT, onFocusRequest)
+    return () => window.removeEventListener(ALERT_FOCUS_EVENT, onFocusRequest)
+  }, [farmer])
 
   return (
     <div className="container-x py-10">
@@ -166,16 +180,70 @@ function Feed() {
   )
 }
 
-function AlertCard({ alert, index, onUpdated }: { alert: LitterAlert; index: number; onUpdated: (alert: LitterAlert) => void }) {
+interface AlertFocusState extends AlertFocusTarget {
+  nonce: number
+}
+
+function AlertCard({
+  alert,
+  index,
+  onUpdated,
+  focus,
+}: {
+  alert: LitterAlert
+  index: number
+  onUpdated: (alert: LitterAlert) => void
+  focus?: AlertFocusState | null
+}) {
   const toast = useToast()
   const [comment, setComment] = useState('')
   const [sending, setSending] = useState(false)
+  const commentLockRef = useRef(false)
+  // Reply threads start collapsed; only threads the user expands (or the one opened from a notification) are shown.
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const [replyingTo, setReplyingTo] = useState<{ rootId: string; parentId: string; author: string } | null>(null)
+  const [replyText, setReplyText] = useState('')
+  const [sendingReply, setSendingReply] = useState(false)
+  const replyLockRef = useRef(false)
+  const cardRef = useRef<HTMLElement>(null)
   const comments = alert.comments ?? []
+  const roots = comments.filter((c) => !c.parentId)
+  const repliesByRoot = new Map<string, AlertComment[]>()
+  for (const item of comments) {
+    if (!item.parentId) continue
+    const list = repliesByRoot.get(item.parentId)
+    if (list) list.push(item)
+    else repliesByRoot.set(item.parentId, [item])
+  }
+  const highlightedCard = focus?.alertId === alert.id
+
+  // Scroll to the alert and reveal the comment thread that the notification points at.
+  useEffect(() => {
+    if (!focus || focus.alertId !== alert.id) return
+    const targetId = focus.replyId || focus.commentId
+    const target = targetId ? comments.find((c) => c.id === targetId) : null
+    if (target?.parentId) {
+      setExpanded((previous) => {
+        if (previous.has(target.parentId!)) return previous
+        const next = new Set(previous)
+        next.add(target.parentId!)
+        return next
+      })
+    }
+    const timer = window.setTimeout(() => {
+      const commentEl = targetId ? document.getElementById(`alert-comment-${targetId}`) : null
+      ;(commentEl ?? cardRef.current)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }, 100)
+    return () => window.clearTimeout(timer)
+    // Only re-run when a new notification target arrives, not when comments are added.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.nonce])
 
   const addComment = async (e: FormEvent) => {
     e.preventDefault()
     const text = comment.trim()
-    if (!text || sending) return
+    if (!text || commentLockRef.current) return
+    commentLockRef.current = true
     setSending(true)
     try {
       const updated = await api<LitterAlert>(`/alerts/${alert.id}/comments`, 'POST', { text })
@@ -184,12 +252,118 @@ function AlertCard({ alert, index, onUpdated }: { alert: LitterAlert; index: num
     } catch (err) {
       toast(errorText(err), 'error')
     } finally {
+      commentLockRef.current = false
       setSending(false)
     }
   }
 
+  const startReply = (rootId: string, target: AlertComment) => {
+    setReplyingTo({ rootId, parentId: target.id, author: target.author })
+    setReplyText('')
+  }
+
+  const toggleReplies = (rootId: string) => {
+    setExpanded((previous) => {
+      const next = new Set(previous)
+      if (next.has(rootId)) next.delete(rootId)
+      else next.add(rootId)
+      return next
+    })
+  }
+
+  const submitReply = async (e: FormEvent) => {
+    e.preventDefault()
+    const text = replyText.trim()
+    const target = replyingTo
+    if (!text || !target || replyLockRef.current) return
+    replyLockRef.current = true
+    setSendingReply(true)
+    try {
+      const updated = await api<LitterAlert>(`/alerts/${alert.id}/comments`, 'POST', {
+        text,
+        parentId: target.parentId,
+      })
+      onUpdated({ ...updated, comments: updated.comments ?? [] })
+      // Show the thread with the new reply right away.
+      setExpanded((previous) => {
+        if (previous.has(target.rootId)) return previous
+        const next = new Set(previous)
+        next.add(target.rootId)
+        return next
+      })
+      setReplyText('')
+      setReplyingTo(null)
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      replyLockRef.current = false
+      setSendingReply(false)
+    }
+  }
+
+  const renderReplyForm = (target: { rootId: string; parentId: string; author: string }) => (
+    <form onSubmit={submitReply} className="mt-2 flex gap-2">
+      <input
+        className="input min-w-0 flex-1 py-1.5 text-sm"
+        value={replyText}
+        onChange={(e) => setReplyText(e.target.value)}
+        placeholder={`Reply to @${target.author}…`}
+        maxLength={300}
+        autoFocus
+        disabled={sendingReply}
+        aria-label={`Reply to ${target.author}`}
+      />
+      <button
+        type="submit"
+        className="btn-dark px-3 py-1.5"
+        disabled={!replyText.trim() || sendingReply}
+        aria-label="Send reply"
+      >
+        {sendingReply ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+      </button>
+    </form>
+  )
+
+  const renderComment = (c: AlertComment, rootId: string, isReply: boolean) => {
+    const isTarget = focus?.replyId === c.id || focus?.commentId === c.id
+    const replyingHere = replyingTo?.parentId === c.id
+    return (
+      <div
+        id={`alert-comment-${c.id}`}
+        className={`rounded-xl px-3 py-2 text-sm ${isReply ? 'bg-white' : 'bg-ink-50'} ${
+          isTarget ? 'ring-2 ring-brand-300' : ''
+        }`}
+      >
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="truncate font-semibold">{c.author}</span>
+          {c.createdAt && <span className="shrink-0 text-[11px] text-ink-500">{timeAgo(c.createdAt)}</span>}
+        </div>
+        <p className="mt-0.5 whitespace-pre-wrap break-words text-ink-700">
+          {isReply && c.replyToAuthor && (
+            <span className="font-semibold text-brand-600">@{c.replyToAuthor} </span>
+          )}
+          {c.text}
+        </p>
+        <div className="mt-1.5">
+          <button
+            type="button"
+            onClick={() => startReply(rootId, c)}
+            className="text-[11px] font-semibold text-ink-500 transition hover:text-brand-600"
+          >
+            Reply
+          </button>
+        </div>
+        {replyingHere && replyingTo && renderReplyForm(replyingTo)}
+      </div>
+    )
+  }
+
   return (
-    <article style={{ animationDelay: `${Math.min(index, 5) * 60}ms` }} className="card animate-fade-up p-5">
+    <article
+      ref={cardRef}
+      style={{ animationDelay: `${Math.min(index, 5) * 60}ms` }}
+      className={`card animate-fade-up p-5 ${highlightedCard ? 'ring-2 ring-brand-400 ring-offset-2 ring-offset-white' : ''}`}
+    >
       <PetAvatar type={alert.petType} size="lg" />
       <h3 className="mt-4 text-lg font-bold">{alert.count} {alert.breed} {alert.petType === 'Other' ? 'pets' : `${alert.petType.toLowerCase()}${alert.count > 1 ? 's' : ''}`}</h3>
       <p className="mt-1 flex items-center gap-1.5 text-sm text-ink-500"><MapPin className="h-3.5 w-3.5" /> {alert.city}</p>
@@ -200,17 +374,36 @@ function AlertCard({ alert, index, onUpdated }: { alert: LitterAlert; index: num
           <MessageCircle className="h-4 w-4" /> Comments
           {comments.length > 0 && <span className="text-xs font-medium text-ink-500">({comments.length})</span>}
         </p>
-        {comments.length > 0 ? (
+        {roots.length > 0 ? (
           <ul className="mt-2 space-y-2">
-            {comments.map((c) => (
-              <li key={c.id} className="rounded-xl bg-ink-50 px-3 py-2 text-sm">
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="truncate font-semibold">{c.author}</span>
-                  {c.createdAt && <span className="shrink-0 text-[11px] text-ink-500">{timeAgo(c.createdAt)}</span>}
-                </div>
-                <p className="mt-0.5 whitespace-pre-wrap break-words text-ink-700">{c.text}</p>
-              </li>
-            ))}
+            {roots.map((c) => {
+              const replies = repliesByRoot.get(c.id) ?? []
+              const repliesOpen = expanded.has(c.id)
+              return (
+                <li key={c.id}>
+                  {renderComment(c, c.id, false)}
+                  {replies.length > 0 && (
+                    <div className="mt-1 pl-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleReplies(c.id)}
+                        aria-expanded={repliesOpen}
+                        className="text-xs font-semibold text-brand-600 transition hover:underline"
+                      >
+                        {repliesOpen ? 'Hide replies' : `View replies (${replies.length})`}
+                      </button>
+                      {repliesOpen && (
+                        <ul className="mt-2 space-y-2 border-l-2 border-ink-100 pl-2">
+                          {replies.map((r) => (
+                            <li key={r.id}>{renderComment(r, c.id, true)}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         ) : (
           <p className="mt-2 text-xs text-ink-500">No comments yet. Ask if this newborn is available.</p>
@@ -226,12 +419,19 @@ function AlertCard({ alert, index, onUpdated }: { alert: LitterAlert; index: num
             disabled={sending}
           />
           <button type="submit" className="btn-dark px-3" disabled={!comment.trim() || sending} aria-label="Send comment">
-            <Send className="h-4 w-4" />
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
           </button>
         </form>
       </section>
     </article>
   )
+}
+
+function makeClientRequestId() {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  } catch { /* fall through */ }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
 }
 
 function Alerts() {
@@ -240,10 +440,32 @@ function Alerts() {
   const [alerts, setAlerts] = useState<LitterAlert[] | null>(null)
   const [modal, setModal] = useState(false)
   const [form, setForm] = useState({ petType: 'Dog' as PetType, breed: '', count: 1, city: user?.city ?? '' })
+  const [posting, setPosting] = useState(false)
+  const postingRef = useRef(false)
+  const requestIdRef = useRef<string | null>(null)
+  const focusNonceRef = useRef(0)
+  const [focus, setFocus] = useState<AlertFocusState | null>(null)
 
   useEffect(() => {
     api<LitterAlert[]>('/alerts').then(setAlerts).catch((e) => { toast(errorText(e), 'error'); setAlerts([]) })
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Open the alert/comment thread selected from a notification.
+  useEffect(() => {
+    const applyTarget = (target: AlertFocusTarget) => {
+      if (!target?.alertId) return
+      setFocus({ ...target, nonce: ++focusNonceRef.current })
+    }
+    const pending = consumePendingAlertFocus()
+    if (pending) applyTarget(pending)
+    const onFocusRequest = (event: Event) => {
+      const detail = (event as CustomEvent<AlertFocusTarget>).detail
+      consumePendingAlertFocus()
+      if (detail) applyTarget(detail)
+    }
+    window.addEventListener(ALERT_FOCUS_EVENT, onFocusRequest)
+    return () => window.removeEventListener(ALERT_FOCUS_EVENT, onFocusRequest)
   }, [])
 
   if (!user) return null
@@ -252,30 +474,71 @@ function Alerts() {
   const replaceAlert = (updated: LitterAlert) =>
     setAlerts((list) => (list ?? []).map((a) => (a.id === updated.id ? updated : a)))
 
+  const openAnnounce = () => {
+    if (!requestIdRef.current) requestIdRef.current = makeClientRequestId()
+    setModal(true)
+  }
+
+  const closeAnnounce = () => {
+    if (postingRef.current) return
+    requestIdRef.current = null
+    setModal(false)
+  }
+
   const announce = async (e: FormEvent) => {
     e.preventDefault()
+    // Synchronous lock: rapid clicks or repeated Enter presses cannot fire a second POST.
+    if (postingRef.current) return
     if (!form.city.trim()) return
+    postingRef.current = true
+    setPosting(true)
+    const clientRequestId = requestIdRef.current ?? makeClientRequestId()
+    requestIdRef.current = clientRequestId
     try {
-      const created = await api<LitterAlert>('/alerts', 'POST', form)
-      setAlerts((a) => [{ ...created, comments: created.comments ?? [] }, ...(a ?? [])])
+      const created = await api<LitterAlert>(
+        '/alerts',
+        'POST',
+        { ...form, clientRequestId },
+        { 'Idempotency-Key': clientRequestId },
+      )
+      const nextAlert = { ...created, comments: created.comments ?? [] }
+      setAlerts((list) => {
+        const current = list ?? []
+        return current.some((item) => item.id === nextAlert.id)
+          ? current.map((item) => (item.id === nextAlert.id ? nextAlert : item))
+          : [nextAlert, ...current]
+      })
+      requestIdRef.current = null
       setModal(false)
       toast('Litter alert posted')
-    } catch (err) { toast(errorText(err), 'error') }
+    } catch (err) {
+      // Keep the same request id so retrying the failed submission stays idempotent.
+      toast(errorText(err), 'error')
+    } finally {
+      postingRef.current = false
+      setPosting(false)
+    }
   }
 
   return (
     <div>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-ink-500">New litters announced by owners. Leave a comment to ask about availability.</p>
-        <button className="btn-primary" onClick={() => setModal(true)}><Plus className="h-4 w-4" /> Announce a litter</button>
+        <button className="btn-primary" onClick={openAnnounce}><Plus className="h-4 w-4" /> Announce a litter</button>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {alerts.map((a, i) => (
-          <AlertCard key={a.id} alert={a} index={i} onUpdated={replaceAlert} />
+          <AlertCard
+            key={a.id}
+            alert={a}
+            index={i}
+            onUpdated={replaceAlert}
+            focus={focus?.alertId === a.id ? focus : null}
+          />
         ))}
       </div>
 
-      <Modal open={modal} onClose={() => setModal(false)} title="Announce a litter">
+      <Modal open={modal} onClose={closeAnnounce} title="Announce a litter">
         <form onSubmit={announce} className="grid gap-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Pet type">
@@ -285,7 +548,12 @@ function Alerts() {
           </div>
           <Field label="Breed"><input className="input" value={form.breed} onChange={(e) => setForm({ ...form, breed: e.target.value })} placeholder="e.g. Indie" /></Field>
           <Field label="City"><input className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></Field>
-          <div className="flex justify-end gap-3"><button type="button" className="btn-ghost" onClick={() => setModal(false)}>Cancel</button><button className="btn-primary">Post alert</button></div>
+          <div className="flex justify-end gap-3">
+            <button type="button" className="btn-ghost" onClick={closeAnnounce} disabled={posting}>Cancel</button>
+            <button type="submit" className="btn-primary" disabled={posting}>
+              {posting ? <><Loader2 className="h-4 w-4 animate-spin" /> Posting…</> : 'Post alert'}
+            </button>
+          </div>
         </form>
       </Modal>
     </div>

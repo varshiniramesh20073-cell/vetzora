@@ -86,7 +86,8 @@ The website uses Firebase Authentication for **Sign in with Google** and **Email
 | `pets` | Owner, pet details, emergency tag info, lost flag, random `publicId` for the QR link |
 | `vaccines` | Vaccine name, due date, given date, linked to a pet |
 | `posts` | Community posts, tag, likes (`likedBy`), embedded comments |
-| `alerts` | Newborn litter announcements, with embedded comments (author, text, timestamp) |
+| `alerts` | Newborn litter announcements, with embedded comments/replies (author, text, timestamp, parent comment, mentioned author) and an idempotency key so retries never duplicate an alert |
+| `notifications` | In-app notifications for newborn alert comments/replies, read state and target alert/comment ids |
 
 The shopping cart still lives only in the browser.
 
@@ -102,7 +103,8 @@ New accounts receive a "Welcome to Vetzora!" email after signup; a failed email 
 - `GET/POST /api/pets`, `PATCH/DELETE /api/pets/:id`
 - `GET/POST /api/vaccines`, `PATCH/DELETE /api/vaccines/:id`
 - `GET/POST /api/posts`, `POST /api/posts/:id/like`, `POST /api/posts/:id/comments`
-- `GET/POST /api/alerts`, `POST /api/alerts/:id/comments`
+- `GET/POST /api/alerts` (deduplicated with `Idempotency-Key` / `clientRequestId`), `POST /api/alerts/:id/comments` (top-level comments and replies via `parentId`)
+- `GET /api/notifications`, `POST /api/notifications/:id/read`, `POST /api/notifications/read-all`, `DELETE /api/notifications/:id`
 - `GET /api/public/pet/:publicId` (no login; safe fields only)
 - `GET /api/health`
 - `POST /api/ai/analyze-video`, `POST /api/ai/chat` (login required)

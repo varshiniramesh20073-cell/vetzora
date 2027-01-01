@@ -63,10 +63,15 @@ export interface User {
 
 export interface AppNotification {
   id: string
-  kind: 'welcome' | 'vaccine'
+  kind: 'welcome' | 'vaccine' | 'alert_comment'
   title: string
   message: string
   createdAt: string
+  /** Newborn alert notification target: the alert and comment thread to open. */
+  alertId?: string
+  commentId?: string
+  replyId?: string
+  actorName?: string
   /** Local date (YYYY-MM-DD) when this notification becomes due. Omit for immediate notifications. */
   remindOn?: string
   /** Local time (HH:MM) on remindOn. Omit for date-only/immediate notifications. */
@@ -167,6 +172,10 @@ export interface AlertComment {
   author: string
   text: string
   createdAt: string
+  /** Set on replies: the top-level comment id this reply belongs to. */
+  parentId?: string | null
+  /** Author mentioned with @username when this reply is rendered. */
+  replyToAuthor?: string
 }
 
 export interface LitterAlert {

@@ -16,6 +16,8 @@ interface TestingStore {
   vaccines: Vaccine[]
   posts: Post[]
   alerts: LitterAlert[]
+  // Maps an idempotency key to the alert it created so retries return the same alert.
+  alertRequestIds?: Record<string, string>
   activities?: import('../types').FarmActivity[]
   passwordUpdatedAt?: string
 }
@@ -353,6 +355,10 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
       const store = getStore()
       const city = typeof payload.city === 'string' ? payload.city.trim() : ''
       if (!city) throw new LocalApiError(400, 'Enter the city.')
+      const requestId = typeof payload.clientRequestId === 'string' ? payload.clientRequestId.trim().slice(0, 100) : ''
+      const existingId = requestId ? store.alertRequestIds?.[requestId] : undefined
+      const existing = existingId ? store.alerts.find((a) => a.id === existingId) : undefined
+      if (existing) return clone(existing) as T
       const alert: LitterAlert = {
         id: randomHex(12),
         petType: (typeof payload.petType === 'string' && payload.petType ? payload.petType : 'Dog') as PetType,
@@ -364,6 +370,7 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
         comments: [],
       }
       store.alerts.unshift(alert)
+      if (requestId) store.alertRequestIds = { ...(store.alertRequestIds ?? {}), [requestId]: alert.id }
       saveStore(store)
       return clone(alert) as T
     }
@@ -373,7 +380,26 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
       if (!text) throw new LocalApiError(400, 'Write a comment first.')
       const alert = store.alerts.find((a) => a.id === parts[1])
       if (!alert) throw new LocalApiError(404, 'Alert not found.')
-      alert.comments = [...(alert.comments ?? []), { id: randomHex(8), author: store.user.name, text, createdAt: now() }]
+      const parentId = typeof payload.parentId === 'string' ? payload.parentId.trim() : ''
+      let storedParentId: string | null = null
+      let replyToAuthor = ''
+      if (parentId) {
+        const parent = (alert.comments ?? []).find((c) => c.id === parentId)
+        if (!parent) throw new LocalApiError(400, 'The comment you are replying to no longer exists.')
+        storedParentId = parent.parentId ?? parent.id
+        replyToAuthor = parent.author
+      }
+      alert.comments = [
+        ...(alert.comments ?? []),
+        {
+          id: randomHex(8),
+          author: store.user.name,
+          text,
+          createdAt: now(),
+          parentId: storedParentId,
+          replyToAuthor,
+        },
+      ]
       saveStore(store)
       return clone(alert) as T
     }

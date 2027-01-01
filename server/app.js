@@ -9,6 +9,7 @@ import pets from './routes/pets.js'
 import vaccines from './routes/vaccines.js'
 import posts from './routes/posts.js'
 import alerts from './routes/alerts.js'
+import notifications from './routes/notifications.js'
 import pub from './routes/public.js'
 import ai from './routes/ai.js'
 import admin from './routes/admin.js'
@@ -46,6 +47,7 @@ export function createApp() {
   app.use('/api/vaccines', vaccines)
   app.use('/api/posts', posts)
   app.use('/api/alerts', alerts)
+  app.use('/api/notifications', notifications)
   app.use('/api/public', pub)
   app.use('/api/ai', ai)
   app.use('/api/admin', admin)

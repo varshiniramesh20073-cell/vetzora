@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bell, CalendarDays, CheckCheck, ClipboardList, Clock, Home, Info, LayoutGrid, LogIn, LogOut, Menu, PawPrint, QrCode, ShoppingBag, ShoppingCart, ShieldCheck, Syringe, Trash2, User as UserIcon, Users, X, type LucideIcon } from 'lucide-react'
+import { Bell, CalendarDays, CheckCheck, ClipboardList, Clock, Home, Info, LayoutGrid, LogIn, LogOut, Menu, MessageCircle, PawPrint, QrCode, ShoppingBag, ShoppingCart, ShieldCheck, Syringe, Trash2, User as UserIcon, Users, X, type LucideIcon } from 'lucide-react'
 import Logo from './Logo'
 import UserAvatar from './UserAvatar'
 import { useAuth } from '../context/AuthContext'
@@ -8,9 +8,11 @@ import { useNotifications } from '../context/NotificationContext'
 import { usePetsOptional } from '../context/PetContext'
 import { unviewedPinnedDateCount } from '../lib/calendarPins'
 import { isNotificationDelivered } from '../lib/notifications'
-import { formatDate, formatTimeLabel } from '../lib/utils'
+import { formatDate, formatTimeLabel, timeAgo } from '../lib/utils'
 import { homeRouteFor, isFarmer } from '../lib/roles'
+import { requestAlertFocus } from '../lib/alertFocus'
 import type { Route } from '../hooks/useRoute'
+import type { AppNotification } from '../types'
 
 export const NAV: { route: Route; label: string; icon: LucideIcon }[] = [
   { route: 'home', label: 'Home', icon: Home },
@@ -113,7 +115,7 @@ function AuthedNavbar({ route, onNavigate }: Props) {
   const cart = useCartOptional()
   const petsCtx = usePetsOptional()
   const calendarUnviewed = petsCtx ? unviewedPinnedDateCount(petsCtx.vaccines, petsCtx.unviewedPinIds) : 0
-  const { notifications, unreadCount, permission, requestPermission, markAllRead, deleteNotification } = useNotifications()
+  const { notifications, unreadCount, permission, requestPermission, markRead, markAllRead, deleteNotification } = useNotifications()
   const [drop, setDrop] = useState(false)
   const [notif, setNotif] = useState(false)
   const [askingPermission, setAskingPermission] = useState(false)
@@ -125,6 +127,14 @@ function AuthedNavbar({ route, onNavigate }: Props) {
   const enableBrowserAlerts = async () => {
     setAskingPermission(true)
     try { await requestPermission() } finally { setAskingPermission(false) }
+  }
+
+  const openAlertNotification = (n: AppNotification) => {
+    if (n.kind !== 'alert_comment' || !n.alertId) return
+    markRead(n.id)
+    requestAlertFocus({ alertId: n.alertId, commentId: n.commentId, replyId: n.replyId })
+    setNotif(false)
+    onNavigate('community')
   }
 
   useEffect(() => {
@@ -320,12 +330,23 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                     {notifications.map((n) => {
                       const delivered = isNotificationDelivered(n)
                       const unread = delivered && !n.readAt
+                      const opensAlert = n.kind === 'alert_comment' && Boolean(n.alertId)
                       return (
                         <li
                           key={n.id}
+                          role={opensAlert ? 'button' : undefined}
+                          tabIndex={opensAlert ? 0 : undefined}
+                          onClick={opensAlert ? () => openAlertNotification(n) : undefined}
+                          onKeyDown={opensAlert ? (e) => {
+                            if (e.target !== e.currentTarget) return
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault()
+                              openAlertNotification(n)
+                            }
+                          } : undefined}
                           className={`rounded-2xl border p-3 transition ${
                             unread ? 'border-brand-100 bg-brand-50/50' : 'border-ink-100 bg-white'
-                          }`}
+                          } ${opensAlert ? 'cursor-pointer hover:border-brand-300 hover:bg-brand-50/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-400' : ''}`}
                         >
                           <div className="flex items-start gap-2.5">
                             <span className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-xl ${
@@ -335,9 +356,11 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                                 ? <Clock className="h-4 w-4" />
                                 : n.kind === 'welcome'
                                   ? <PawPrint className="h-4 w-4" />
-                                  : n.emoji
-                                    ? <span className="text-base leading-none" aria-hidden>{n.emoji}</span>
-                                    : <Syringe className="h-4 w-4" />}
+                                  : n.kind === 'alert_comment'
+                                    ? <MessageCircle className="h-4 w-4" />
+                                    : n.emoji
+                                      ? <span className="text-base leading-none" aria-hidden>{n.emoji}</span>
+                                      : <Syringe className="h-4 w-4" />}
                             </span>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-start justify-between gap-2">
@@ -345,13 +368,18 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                                 {unread && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-brand-500" aria-label="Unread" />}
                               </div>
                               <p className="mt-0.5 text-xs leading-relaxed text-ink-500">{n.message}</p>
+                              {opensAlert && (
+                                <p className="mt-1 text-[11px] font-semibold text-brand-600">Open alert &amp; replies</p>
+                              )}
                               <div className="mt-2 flex items-center justify-between gap-2">
                                 <span className="text-[11px] font-medium text-ink-500">
                                   {!delivered
                                     ? `Scheduled for ${formatDate(n.remindOn ?? '')}${n.remindTime ? `, ${formatTimeLabel(n.remindTime)}` : ''}`
                                     : n.kind === 'vaccine' && n.dueDate
                                       ? `Due ${formatDate(n.dueDate)}${n.remindTime ? `, ${formatTimeLabel(n.remindTime)}` : ''}`
-                                      : 'Just now'}
+                                      : n.kind === 'alert_comment'
+                                        ? timeAgo(n.createdAt)
+                                        : 'Just now'}
                                 </span>
                                 <div className="flex shrink-0 items-center gap-1.5">
                                   {delivered && !unread && (
@@ -361,7 +389,7 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                                   )}
                                   <button
                                     type="button"
-                                    onClick={() => deleteNotification(n.id)}
+                                    onClick={(e) => { e.stopPropagation(); deleteNotification(n.id) }}
                                     aria-label={`Delete ${n.title}`}
                                     className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-semibold text-red-600 transition hover:bg-red-50"
                                   >
