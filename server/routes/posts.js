@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import mongoose from 'mongoose'
 import { Post, User } from '../models.js'
-import { requireAuth } from '../middleware.js'
+import { requireAuth } from '../authMiddleware.js'
 import { accountTypeOf } from '../roles.js'
 
 const r = Router()
