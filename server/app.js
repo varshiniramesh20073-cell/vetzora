@@ -30,17 +30,6 @@ export function createApp() {
   app.use(express.json({ limit: '2mb' }))
 
   app.get('/api/health', (_req, res) => res.json({ ok: true }))
-  app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false }), auth)
-  app.use('/api/pets', pets)
-  app.use('/api/vaccines', vaccines)
-  app.use('/api/posts', posts)
-  app.use('/api/alerts', alerts)
-  app.use('/api/public', pub)
-  app.use('/api/ai', ai)
-  app.use('/api/admin', admin)
-  app.use('/api/products', products)
-  app.use('/api/activities', activities)
-  app.use('/api/vaccine-rules', vaccineRules)
   let dbReady
   app.use('/api', async (_req, _res, next) => {
     try {
@@ -52,6 +41,18 @@ export function createApp() {
       next(err)
     }
   })
+  app.use('/api/auth', rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false }), auth)
+  app.use('/api/pets', pets)
+  app.use('/api/vaccines', vaccines)
+  app.use('/api/posts', posts)
+  app.use('/api/alerts', alerts)
+  app.use('/api/public', pub)
+  app.use('/api/ai', ai)
+  app.use('/api/admin', admin)
+  app.use('/api/products', products)
+  app.use('/api/activities', activities)
+  app.use('/api/vaccine-rules', vaccineRules)
+  
   const petCareChatLimiter = rateLimit({
     windowMs: 60 * 1000,
     limit: 5,
