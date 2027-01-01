@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
-import { Activity, Alert, PasswordResetOtp, Pet, Post, Product, User, Vaccine } from '../models.js'
+import { Activity, Alert, Notification, PasswordResetOtp, Pet, Post, Product, User, Vaccine } from '../models.js'
 import { requireAdmin, requireAuth, requireOwner } from '../authMiddleware.js'
 import { accountTypeOf, roleOf } from '../roles.js'
 import { validatePassword } from '../passwordRules.js'
@@ -192,6 +192,7 @@ r.delete('/posts/:id/comments/:commentId', async (req, res) => {
 
 r.delete('/alerts/:id', async (req, res) => {
   await Alert.deleteOne({ _id: req.params.id })
+  await Notification.deleteMany({ alertId: String(req.params.id) })
   res.json({ ok: true })
 })
 

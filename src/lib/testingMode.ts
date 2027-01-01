@@ -321,6 +321,33 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
       saveStore(store)
       return clone(post) as T
     }
+    if (parts.length === 2 && (verb === 'PATCH' || verb === 'PUT')) {
+      const store = getStore()
+      const post = store.posts.find((p) => p.id === parts[1])
+      if (!post) throw new LocalApiError(404, 'Post not found.')
+      const privileged = store.user.role === 'admin' || store.user.role === 'owner'
+      if (!privileged && post.authorId !== store.user.id) {
+        throw new LocalApiError(403, 'You can only edit your own posts.')
+      }
+      const text = (typeof payload.text === 'string' ? payload.text : '').trim().slice(0, 400)
+      if (!text) throw new LocalApiError(400, 'Write something first.')
+      post.text = text
+      if (typeof payload.tag === 'string' && payload.tag.trim()) post.tag = payload.tag.trim().slice(0, 30)
+      saveStore(store)
+      return clone(post) as T
+    }
+    if (parts.length === 2 && verb === 'DELETE') {
+      const store = getStore()
+      const post = store.posts.find((p) => p.id === parts[1])
+      if (!post) throw new LocalApiError(404, 'Post not found.')
+      const privileged = store.user.role === 'admin' || store.user.role === 'owner'
+      if (!privileged && post.authorId !== store.user.id) {
+        throw new LocalApiError(403, 'You can only delete your own posts.')
+      }
+      store.posts = store.posts.filter((p) => p.id !== parts[1])
+      saveStore(store)
+      return { ok: true, id: parts[1] } as T
+    }
     if (parts.length === 3 && parts[2] === 'like' && verb === 'POST') {
       const store = getStore()
       const post = store.posts.find((p) => p.id === parts[1])
@@ -367,12 +394,54 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
         city,
         date: now(),
         author: store.user.name,
+        authorId: store.user.id,
         comments: [],
       }
       store.alerts.unshift(alert)
       if (requestId) store.alertRequestIds = { ...(store.alertRequestIds ?? {}), [requestId]: alert.id }
       saveStore(store)
       return clone(alert) as T
+    }
+    if (parts.length === 2 && (verb === 'PATCH' || verb === 'PUT')) {
+      const store = getStore()
+      const alert = store.alerts.find((a) => a.id === parts[1])
+      if (!alert) throw new LocalApiError(404, 'Alert not found.')
+      const privileged = store.user.role === 'admin' || store.user.role === 'owner'
+      if (!privileged && alert.authorId !== store.user.id) {
+        throw new LocalApiError(403, 'You can only edit your own alerts.')
+      }
+      if (payload.petType !== undefined) {
+        const petType = typeof payload.petType === 'string' ? payload.petType.trim().slice(0, 40) : ''
+        if (!petType) throw new LocalApiError(400, 'Choose a pet type.')
+        alert.petType = petType as PetType
+      }
+      if (payload.breed !== undefined) {
+        alert.breed = (typeof payload.breed === 'string' ? payload.breed.trim().slice(0, 60) : '') || 'Mixed'
+      }
+      if (payload.count !== undefined) {
+        const count = Number(payload.count)
+        if (!Number.isFinite(count)) throw new LocalApiError(400, 'Enter how many were born.')
+        alert.count = Math.min(20, Math.max(1, Math.round(count)))
+      }
+      if (payload.city !== undefined) {
+        const city = typeof payload.city === 'string' ? payload.city.trim().slice(0, 80) : ''
+        if (!city) throw new LocalApiError(400, 'Enter the city.')
+        alert.city = city
+      }
+      saveStore(store)
+      return clone(alert) as T
+    }
+    if (parts.length === 2 && verb === 'DELETE') {
+      const store = getStore()
+      const alert = store.alerts.find((a) => a.id === parts[1])
+      if (!alert) throw new LocalApiError(404, 'Alert not found.')
+      const privileged = store.user.role === 'admin' || store.user.role === 'owner'
+      if (!privileged && alert.authorId !== store.user.id) {
+        throw new LocalApiError(403, 'You can only delete your own alerts.')
+      }
+      store.alerts = store.alerts.filter((a) => a.id !== parts[1])
+      saveStore(store)
+      return { ok: true, id: parts[1] } as T
     }
     if (parts.length === 3 && parts[2] === 'comments' && verb === 'POST') {
       const store = getStore()

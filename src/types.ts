@@ -186,6 +186,8 @@ export interface LitterAlert {
   city: string
   date: string
   author: string
+  /** Account that posted the alert; used for edit/delete ownership checks. */
+  authorId?: string
   comments?: AlertComment[]
 }
 

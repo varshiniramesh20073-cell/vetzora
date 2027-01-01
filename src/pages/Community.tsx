@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Baby, Heart, Loader2, MapPin, MessageCircle, Plus, Send, ShoppingBag, Sparkles, type LucideIcon } from 'lucide-react'
+import { Baby, Heart, Loader2, MapPin, MessageCircle, Pencil, Plus, Send, ShoppingBag, Sparkles, Trash2, type LucideIcon } from 'lucide-react'
 import Modal from '../components/Modal'
+import ConfirmDialog from '../components/ConfirmDialog'
 import Field from '../components/Field'
 import PetAvatar from '../components/PetAvatar'
 import Store from './Store'
@@ -8,7 +9,7 @@ import AIAnalyzer from './AIAnalyzer'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
 import { api, errorText } from '../lib/api'
-import { isFarmer } from '../lib/roles'
+import { canManageCommunityItem, isFarmer } from '../lib/roles'
 import { PET_TYPES } from '../data'
 import type { AlertComment, LitterAlert, PetType, Post } from '../types'
 import { initials, timeAgo } from '../lib/utils'
@@ -87,6 +88,13 @@ function Feed() {
   const [text, setText] = useState('')
   const [openId, setOpenId] = useState<string | null>(null)
   const [comment, setComment] = useState('')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editText, setEditText] = useState('')
+  const [savingEdit, setSavingEdit] = useState(false)
+  const editLockRef = useRef(false)
+  const [pendingDelete, setPendingDelete] = useState<Post | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const deleteLockRef = useRef(false)
 
   useEffect(() => {
     api<Post[]>('/posts').then(setPosts).catch((e) => { toast(errorText(e), 'error'); setPosts([]) })
@@ -123,6 +131,61 @@ function Feed() {
     } catch (err) { toast(errorText(err), 'error') }
   }
 
+  const startEdit = (post: Post) => {
+    if (editLockRef.current) return
+    setOpenId(null)
+    setEditingId(post.id)
+    setEditText(post.text)
+  }
+
+  const cancelEdit = () => {
+    if (editLockRef.current) return
+    setEditingId(null)
+    setEditText('')
+  }
+
+  const saveEdit = async (e: FormEvent) => {
+    e.preventDefault()
+    const id = editingId
+    const nextText = editText.trim()
+    if (!id || !nextText || editLockRef.current) return
+    editLockRef.current = true
+    setSavingEdit(true)
+    try {
+      // The server returns the same post with its comments, likes and role badge intact.
+      const updated = await api<Post>(`/posts/${id}`, 'PATCH', { text: nextText })
+      replace(updated)
+      setEditingId(null)
+      setEditText('')
+      toast('Post updated')
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      editLockRef.current = false
+      setSavingEdit(false)
+    }
+  }
+
+  const confirmDelete = async () => {
+    const target = pendingDelete
+    if (!target || deleteLockRef.current) return
+    deleteLockRef.current = true
+    setDeleting(true)
+    try {
+      await api(`/posts/${target.id}`, 'DELETE')
+      setPosts((ps) => (ps ?? []).filter((p) => p.id !== target.id))
+      if (editingId === target.id) { setEditingId(null); setEditText('') }
+      if (openId === target.id) { setOpenId(null); setComment('') }
+      setPendingDelete(null)
+      toast('Post deleted')
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      deleteLockRef.current = false
+      setDeleting(false)
+    }
+  }
+
   return (
     <div className="mx-auto grid max-w-2xl gap-4">
       <form onSubmit={publish} className="card animate-fade-up p-4 sm:p-5">
@@ -135,6 +198,8 @@ function Feed() {
       {posts.map((p, i) => {
         const liked = p.likedBy.includes(user.id)
         const open = openId === p.id
+        const editing = editingId === p.id
+        const canManage = canManageCommunityItem(user, p.authorId)
         const postIsFarmer = p.authorRole === 'farmer' || (!p.authorRole && p.authorId === user.id && farmer)
         return (
           <article key={p.id} style={{ animationDelay: `${Math.min(i, 5) * 60}ms` }} className="card animate-fade-up p-4 sm:p-5">
@@ -153,14 +218,54 @@ function Feed() {
                 </span>
               </div>
             </header>
-            <p className="mt-3 whitespace-pre-wrap text-ink-800">{p.text}</p>
-            <footer className="mt-4 flex gap-2 border-t border-ink-100 pt-3">
+            {editing ? (
+              <form onSubmit={saveEdit} className="mt-3 grid gap-2">
+                <textarea
+                  className="input min-h-20 resize-y"
+                  value={editText}
+                  onChange={(e) => setEditText(e.target.value)}
+                  maxLength={400}
+                  autoFocus
+                  disabled={savingEdit}
+                  aria-label="Edit post text"
+                />
+                <div className="flex justify-end gap-2">
+                  <button type="button" className="btn-ghost px-3 py-1.5 text-sm" onClick={cancelEdit} disabled={savingEdit}>Cancel</button>
+                  <button type="submit" className="btn-primary px-3 py-1.5 text-sm" disabled={!editText.trim() || savingEdit}>
+                    {savingEdit ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving…</> : 'Save'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <p className="mt-3 whitespace-pre-wrap text-ink-800">{p.text}</p>
+            )}
+            <footer className="mt-4 flex flex-wrap items-center gap-2 border-t border-ink-100 pt-3">
               <button onClick={() => like(p.id)} aria-pressed={liked} className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition active:scale-90 ${liked ? 'bg-rose-50 text-rose-600' : 'text-ink-500 hover:bg-ink-50'}`}>
                 <Heart className={`h-4 w-4 ${liked ? 'fill-current' : ''}`} /> {p.likedBy.length}
               </button>
               <button onClick={() => { setOpenId(open ? null : p.id); setComment('') }} className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold text-ink-500 transition hover:bg-ink-50">
                 <MessageCircle className="h-4 w-4" /> {p.comments.length}
               </button>
+              {canManage && !editing && (
+                <div className="ml-auto flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => startEdit(p)}
+                    className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-ink-500 transition hover:bg-ink-50 hover:text-ink-900"
+                    aria-label="Edit post"
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Edit
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDelete(p)}
+                    className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+                    aria-label="Delete post"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" /> Delete
+                  </button>
+                </div>
+              )}
             </footer>
             {open && (
               <div className="mt-3 animate-slide-down space-y-2">
@@ -176,6 +281,15 @@ function Feed() {
           </article>
         )
       })}
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title="Delete post?"
+        message="This post and its comments will be permanently removed. This cannot be undone."
+        onCancel={() => { if (!deleteLockRef.current) setPendingDelete(null) }}
+        onConfirm={confirmDelete}
+        busy={deleting}
+      />
     </div>
   )
 }
@@ -188,11 +302,17 @@ function AlertCard({
   alert,
   index,
   onUpdated,
+  canManage,
+  onEdit,
+  onDelete,
   focus,
 }: {
   alert: LitterAlert
   index: number
   onUpdated: (alert: LitterAlert) => void
+  canManage: boolean
+  onEdit: (alert: LitterAlert) => void
+  onDelete: (alert: LitterAlert) => void
   focus?: AlertFocusState | null
 }) {
   const toast = useToast()
@@ -364,7 +484,29 @@ function AlertCard({
       style={{ animationDelay: `${Math.min(index, 5) * 60}ms` }}
       className={`card animate-fade-up p-5 ${highlightedCard ? 'ring-2 ring-brand-400 ring-offset-2 ring-offset-white' : ''}`}
     >
-      <PetAvatar type={alert.petType} size="lg" />
+      <div className="flex items-start justify-between gap-2">
+        <PetAvatar type={alert.petType} size="lg" />
+        {canManage && (
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => onEdit(alert)}
+              className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-ink-500 transition hover:bg-ink-50 hover:text-ink-900"
+              aria-label="Edit alert"
+            >
+              <Pencil className="h-3.5 w-3.5" /> Edit
+            </button>
+            <button
+              type="button"
+              onClick={() => onDelete(alert)}
+              className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold text-red-600 transition hover:bg-red-50"
+              aria-label="Delete alert"
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Delete
+            </button>
+          </div>
+        )}
+      </div>
       <h3 className="mt-4 text-lg font-bold">{alert.count} {alert.breed} {alert.petType === 'Other' ? 'pets' : `${alert.petType.toLowerCase()}${alert.count > 1 ? 's' : ''}`}</h3>
       <p className="mt-1 flex items-center gap-1.5 text-sm text-ink-500"><MapPin className="h-3.5 w-3.5" /> {alert.city}</p>
       <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-500"><Baby className="h-3.5 w-3.5" /> Born {timeAgo(alert.date)} · by {alert.author}</p>
@@ -439,12 +581,16 @@ function Alerts() {
   const toast = useToast()
   const [alerts, setAlerts] = useState<LitterAlert[] | null>(null)
   const [modal, setModal] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState({ petType: 'Dog' as PetType, breed: '', count: 1, city: user?.city ?? '' })
-  const [posting, setPosting] = useState(false)
-  const postingRef = useRef(false)
+  const [submitting, setSubmitting] = useState(false)
+  const submittingRef = useRef(false)
   const requestIdRef = useRef<string | null>(null)
   const focusNonceRef = useRef(0)
   const [focus, setFocus] = useState<AlertFocusState | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<LitterAlert | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const deleteLockRef = useRef(false)
 
   useEffect(() => {
     api<LitterAlert[]>('/alerts').then(setAlerts).catch((e) => { toast(errorText(e), 'error'); setAlerts([]) })
@@ -475,48 +621,88 @@ function Alerts() {
     setAlerts((list) => (list ?? []).map((a) => (a.id === updated.id ? updated : a)))
 
   const openAnnounce = () => {
-    if (!requestIdRef.current) requestIdRef.current = makeClientRequestId()
+    if (submittingRef.current) return
+    setEditingId(null)
+    requestIdRef.current = null
+    setForm({ petType: 'Dog', breed: '', count: 1, city: user.city ?? '' })
     setModal(true)
   }
 
-  const closeAnnounce = () => {
-    if (postingRef.current) return
+  const openEdit = (alert: LitterAlert) => {
+    if (submittingRef.current) return
+    setEditingId(alert.id)
     requestIdRef.current = null
+    setForm({ petType: alert.petType, breed: alert.breed, count: alert.count, city: alert.city })
+    setModal(true)
+  }
+
+  const closeModal = () => {
+    if (submittingRef.current) return
+    requestIdRef.current = null
+    setEditingId(null)
     setModal(false)
   }
 
-  const announce = async (e: FormEvent) => {
+  const submitAlert = async (e: FormEvent) => {
     e.preventDefault()
-    // Synchronous lock: rapid clicks or repeated Enter presses cannot fire a second POST.
-    if (postingRef.current) return
-    if (!form.city.trim()) return
-    postingRef.current = true
-    setPosting(true)
-    const clientRequestId = requestIdRef.current ?? makeClientRequestId()
-    requestIdRef.current = clientRequestId
+    // Synchronous lock: rapid clicks or repeated Enter presses cannot fire a second request.
+    if (submittingRef.current) return
+    const city = form.city.trim()
+    if (!city) return
+    submittingRef.current = true
+    setSubmitting(true)
+    const editing = editingId
     try {
-      const created = await api<LitterAlert>(
-        '/alerts',
-        'POST',
-        { ...form, clientRequestId },
-        { 'Idempotency-Key': clientRequestId },
-      )
-      const nextAlert = { ...created, comments: created.comments ?? [] }
-      setAlerts((list) => {
-        const current = list ?? []
-        return current.some((item) => item.id === nextAlert.id)
-          ? current.map((item) => (item.id === nextAlert.id ? nextAlert : item))
-          : [nextAlert, ...current]
-      })
-      requestIdRef.current = null
+      if (editing) {
+        const updated = await api<LitterAlert>(`/alerts/${editing}`, 'PATCH', { ...form, city })
+        replaceAlert({ ...updated, comments: updated.comments ?? [] })
+        toast('Litter alert updated')
+      } else {
+        // Keep the same request id across retries of a failed submission.
+        const clientRequestId = requestIdRef.current ?? makeClientRequestId()
+        requestIdRef.current = clientRequestId
+        const created = await api<LitterAlert>(
+          '/alerts',
+          'POST',
+          { ...form, city, clientRequestId },
+          { 'Idempotency-Key': clientRequestId },
+        )
+        const nextAlert = { ...created, comments: created.comments ?? [] }
+        setAlerts((list) => {
+          const current = list ?? []
+          return current.some((item) => item.id === nextAlert.id)
+            ? current.map((item) => (item.id === nextAlert.id ? nextAlert : item))
+            : [nextAlert, ...current]
+        })
+        requestIdRef.current = null
+        toast('Litter alert posted')
+      }
+      setEditingId(null)
       setModal(false)
-      toast('Litter alert posted')
     } catch (err) {
-      // Keep the same request id so retrying the failed submission stays idempotent.
       toast(errorText(err), 'error')
     } finally {
-      postingRef.current = false
-      setPosting(false)
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  const confirmDelete = async () => {
+    const target = pendingDelete
+    if (!target || deleteLockRef.current) return
+    deleteLockRef.current = true
+    setDeleting(true)
+    try {
+      await api(`/alerts/${target.id}`, 'DELETE')
+      setAlerts((list) => (list ?? []).filter((a) => a.id !== target.id))
+      if (editingId === target.id) { setEditingId(null); setModal(false) }
+      setPendingDelete(null)
+      toast('Litter alert deleted')
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      deleteLockRef.current = false
+      setDeleting(false)
     }
   }
 
@@ -524,7 +710,7 @@ function Alerts() {
     <div>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-ink-500">New litters announced by owners. Leave a comment to ask about availability.</p>
-        <button className="btn-primary" onClick={openAnnounce}><Plus className="h-4 w-4" /> Announce a litter</button>
+        <button className="btn-primary" onClick={openAnnounce} disabled={submitting}><Plus className="h-4 w-4" /> Announce a litter</button>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {alerts.map((a, i) => (
@@ -533,29 +719,43 @@ function Alerts() {
             alert={a}
             index={i}
             onUpdated={replaceAlert}
+            canManage={canManageCommunityItem(user, a.authorId)}
+            onEdit={openEdit}
+            onDelete={setPendingDelete}
             focus={focus?.alertId === a.id ? focus : null}
           />
         ))}
       </div>
 
-      <Modal open={modal} onClose={closeAnnounce} title="Announce a litter">
-        <form onSubmit={announce} className="grid gap-4">
+      <Modal open={modal} onClose={closeModal} title={editingId ? 'Edit litter alert' : 'Announce a litter'}>
+        <form onSubmit={submitAlert} className="grid gap-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Pet type">
-              <select className="input" value={form.petType} onChange={(e) => setForm({ ...form, petType: e.target.value as PetType })}>{PET_TYPES.map((t) => <option key={t}>{t}</option>)}</select>
+              <select className="input" value={form.petType} onChange={(e) => setForm({ ...form, petType: e.target.value as PetType })} disabled={submitting}>{PET_TYPES.map((t) => <option key={t}>{t}</option>)}</select>
             </Field>
-            <Field label="Number born"><input type="number" min={1} max={20} className="input" value={form.count} onChange={(e) => setForm({ ...form, count: Math.max(1, Number(e.target.value) || 1) })} /></Field>
+            <Field label="Number born"><input type="number" min={1} max={20} className="input" value={form.count} onChange={(e) => setForm({ ...form, count: Math.max(1, Number(e.target.value) || 1) })} disabled={submitting} /></Field>
           </div>
-          <Field label="Breed"><input className="input" value={form.breed} onChange={(e) => setForm({ ...form, breed: e.target.value })} placeholder="e.g. Indie" /></Field>
-          <Field label="City"><input className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} /></Field>
+          <Field label="Breed"><input className="input" value={form.breed} onChange={(e) => setForm({ ...form, breed: e.target.value })} placeholder="e.g. Indie" disabled={submitting} /></Field>
+          <Field label="City"><input className="input" value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} disabled={submitting} /></Field>
           <div className="flex justify-end gap-3">
-            <button type="button" className="btn-ghost" onClick={closeAnnounce} disabled={posting}>Cancel</button>
-            <button type="submit" className="btn-primary" disabled={posting}>
-              {posting ? <><Loader2 className="h-4 w-4 animate-spin" /> Posting…</> : 'Post alert'}
+            <button type="button" className="btn-ghost" onClick={closeModal} disabled={submitting}>Cancel</button>
+            <button type="submit" className="btn-primary" disabled={submitting || !form.city.trim()}>
+              {submitting
+                ? <><Loader2 className="h-4 w-4 animate-spin" /> {editingId ? 'Saving…' : 'Posting…'}</>
+                : editingId ? 'Save changes' : 'Post alert'}
             </button>
           </div>
         </form>
       </Modal>
+
+      <ConfirmDialog
+        open={Boolean(pendingDelete)}
+        title="Delete litter alert?"
+        message="This alert and all of its comments and replies will be permanently removed. This cannot be undone."
+        onCancel={() => { if (!deleteLockRef.current) setPendingDelete(null) }}
+        onConfirm={confirmDelete}
+        busy={deleting}
+      />
     </div>
   )
 }

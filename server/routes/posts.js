@@ -3,6 +3,7 @@ import mongoose from 'mongoose'
 import { Post, User } from '../models.js'
 import { requireAuth } from '../authMiddleware.js'
 import { accountTypeOf } from '../roles.js'
+import { canManageContent } from '../contentOwnership.js'
 
 const r = Router()
 r.use(requireAuth)
@@ -50,6 +51,42 @@ r.post('/', async (req, res) => {
   })
   res.json(await serializePost(post))
 })
+
+async function updatePost(req, res) {
+  const post = await Post.findById(req.params.id)
+  if (!post) return res.status(404).json({ error: 'Post not found.' })
+  const user = await User.findById(req.userId).select('email role accountType firebaseUid')
+  if (!user) return res.status(401).json({ error: 'Please log in again.' })
+  if (!canManageContent(user, post)) {
+    return res.status(403).json({ error: 'You can only edit your own posts.' })
+  }
+  const text = (typeof req.body?.text === 'string' ? req.body.text : '').trim().slice(0, 400)
+  if (!text) return res.status(400).json({ error: 'Write something first.' })
+  post.text = text
+  if (typeof req.body?.tag === 'string') {
+    const tag = req.body.tag.trim().slice(0, 30)
+    if (tag) post.tag = tag
+  }
+  await post.save()
+  res.json(await serializePost(post))
+}
+
+async function deletePost(req, res) {
+  const post = await Post.findById(req.params.id)
+  if (!post) return res.status(404).json({ error: 'Post not found.' })
+  const user = await User.findById(req.userId).select('email role accountType firebaseUid')
+  if (!user) return res.status(401).json({ error: 'Please log in again.' })
+  if (!canManageContent(user, post)) {
+    return res.status(403).json({ error: 'You can only delete your own posts.' })
+  }
+  // Comments are embedded in the post, so deleting it removes them as well.
+  await Post.deleteOne({ _id: post._id })
+  res.json({ ok: true, id: String(post._id) })
+}
+
+r.patch('/:id', updatePost)
+r.put('/:id', updatePost)
+r.delete('/:id', deletePost)
 
 r.post('/:id/like', async (req, res) => {
   const post = await Post.findById(req.params.id)

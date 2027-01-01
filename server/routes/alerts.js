@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { Alert, Notification, User } from '../models.js'
 import { requireAuth } from '../authMiddleware.js'
+import { canManageContent } from '../contentOwnership.js'
 
 const r = Router()
 r.use(requireAuth)
@@ -59,6 +60,64 @@ r.post('/', async (req, res) => {
     throw err
   }
 })
+
+function readAlertUpdate(body) {
+  const update = {}
+  if (body?.petType !== undefined) {
+    const petType = typeof body.petType === 'string' ? body.petType.trim().slice(0, 40) : ''
+    if (!petType) return { error: 'Choose a pet type.' }
+    update.petType = petType
+  }
+  if (body?.breed !== undefined) {
+    const breed = typeof body.breed === 'string' ? body.breed.trim().slice(0, 60) : ''
+    update.breed = breed || 'Mixed'
+  }
+  if (body?.count !== undefined) {
+    const count = Number(body.count)
+    if (!Number.isFinite(count)) return { error: 'Enter how many were born.' }
+    update.count = Math.min(20, Math.max(1, Math.round(count)))
+  }
+  if (body?.city !== undefined) {
+    const city = typeof body.city === 'string' ? body.city.trim().slice(0, 80) : ''
+    if (!city) return { error: 'Enter the city.' }
+    update.city = city
+  }
+  return { update }
+}
+
+async function updateAlert(req, res) {
+  const alert = await Alert.findById(req.params.id)
+  if (!alert) return res.status(404).json({ error: 'Alert not found.' })
+  const user = await User.findById(req.userId).select('email role accountType firebaseUid')
+  if (!user) return res.status(401).json({ error: 'Please log in again.' })
+  if (!canManageContent(user, alert)) {
+    return res.status(403).json({ error: 'You can only edit your own alerts.' })
+  }
+  const { update, error } = readAlertUpdate(req.body)
+  if (error) return res.status(400).json({ error })
+  // Only the litter fields change; comments, replies, author and timestamps stay intact.
+  Object.assign(alert, update)
+  await alert.save()
+  res.json(serializeAlert(alert))
+}
+
+async function deleteAlert(req, res) {
+  const alert = await Alert.findById(req.params.id)
+  if (!alert) return res.status(404).json({ error: 'Alert not found.' })
+  const user = await User.findById(req.userId).select('email role accountType firebaseUid')
+  if (!user) return res.status(401).json({ error: 'Please log in again.' })
+  if (!canManageContent(user, alert)) {
+    return res.status(403).json({ error: 'You can only delete your own alerts.' })
+  }
+  // Comments/replies are embedded in the alert; notifications pointing at it are cleaned up too.
+  await Alert.deleteOne({ _id: alert._id })
+  await Notification.deleteMany({ alertId: String(alert._id) })
+  res.json({ ok: true, id: String(alert._id) })
+}
+
+r.patch('/:id', updateAlert)
+r.put('/:id', updateAlert)
+r.delete('/:id', deleteAlert)
 
 r.post('/:id/comments', async (req, res) => {
   const text = (req.body?.text ?? '').trim().slice(0, 300)

@@ -7,6 +7,13 @@ export type Workspace = SignupRole
 export const isAdminRole = (user?: User | null) =>
   user?.role === 'admin' || user?.role === 'owner'
 
+/** Edit/delete controls show for the author's own posts, and for admin/owner moderation. */
+export const canManageCommunityItem = (user: User | null | undefined, authorId?: string | null) => {
+  if (!user) return false
+  if (isAdminRole(user)) return true
+  return Boolean(authorId && authorId === user.id)
+}
+
 /** Active workspace. Admin/owner privilege lives in role and is never overwritten by switching. */
 export const workspaceFor = (user?: User | null): Workspace => {
   if (user?.accountType === 'farmer' || user?.accountType === 'pet_owner') return user.accountType

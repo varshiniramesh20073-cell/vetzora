@@ -102,8 +102,8 @@ The shopping cart still lives only in the browser.
 New accounts receive a "Welcome to Vetzora!" email after signup; a failed email never blocks the Add Pet page. Password changes and resets rotate the user's token version so old login tokens are rejected.
 - `GET/POST /api/pets`, `PATCH/DELETE /api/pets/:id`
 - `GET/POST /api/vaccines`, `PATCH/DELETE /api/vaccines/:id`
-- `GET/POST /api/posts`, `POST /api/posts/:id/like`, `POST /api/posts/:id/comments`
-- `GET/POST /api/alerts` (deduplicated with `Idempotency-Key` / `clientRequestId`), `POST /api/alerts/:id/comments` (top-level comments and replies via `parentId`)
+- `GET/POST /api/posts`, `PATCH/PUT/DELETE /api/posts/:id` (author or admin/owner only), `POST /api/posts/:id/like`, `POST /api/posts/:id/comments`
+- `GET/POST /api/alerts` (deduplicated with `Idempotency-Key` / `clientRequestId`), `PATCH/PUT/DELETE /api/alerts/:id` (author or admin/owner only; delete cascades notifications), `POST /api/alerts/:id/comments` (top-level comments and replies via `parentId`)
 - `GET /api/notifications`, `POST /api/notifications/:id/read`, `POST /api/notifications/read-all`, `DELETE /api/notifications/:id`
 - `GET /api/public/pet/:publicId` (no login; safe fields only)
 - `GET /api/health`
