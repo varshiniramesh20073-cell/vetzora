@@ -86,7 +86,7 @@ The website uses Firebase Authentication for **Sign in with Google** and **Email
 | `pets` | Owner, pet details, emergency tag info, lost flag, random `publicId` for the QR link |
 | `vaccines` | Vaccine name, due date, given date, linked to a pet |
 | `posts` | Community posts, tag, likes (`likedBy`), embedded comments |
-| `alerts` | Newborn litter announcements |
+| `alerts` | Newborn litter announcements, with embedded comments (author, text, timestamp) |
 
 The shopping cart still lives only in the browser.
 
@@ -94,6 +94,7 @@ The shopping cart still lives only in the browser.
 
 - `POST /api/auth/firebase` (verifies a Firebase ID token from Google or Email/Password and links/creates the MongoDB user)
 - `POST /api/auth/signup`, `POST /api/auth/login`, `GET /api/auth/me` (login/signup remain for legacy local accounts)
+- `POST /api/auth/logout` (clears any session cookie; the browser also removes its JWT, cached user and Firebase session)
 - `POST /api/auth/forgot-password`, `POST /api/auth/verify-otp`, `POST /api/auth/reset-password` (Gmail OTP reset with 10-minute expiry, rate limits, hashed single-use OTPs and auto-login)
 - `PATCH /api/auth/profile`, `POST /api/auth/change-password`, `DELETE /api/auth/account`
 
@@ -101,7 +102,7 @@ New accounts receive a "Welcome to Vetzora!" email after signup; a failed email 
 - `GET/POST /api/pets`, `PATCH/DELETE /api/pets/:id`
 - `GET/POST /api/vaccines`, `PATCH/DELETE /api/vaccines/:id`
 - `GET/POST /api/posts`, `POST /api/posts/:id/like`, `POST /api/posts/:id/comments`
-- `GET/POST /api/alerts`
+- `GET/POST /api/alerts`, `POST /api/alerts/:id/comments`
 - `GET /api/public/pet/:publicId` (no login; safe fields only)
 - `GET /api/health`
 - `POST /api/ai/analyze-video`, `POST /api/ai/chat` (login required)

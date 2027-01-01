@@ -2,8 +2,14 @@
 // Local dev default is http://localhost:4000/api. For the live site set VITE_API_URL.
 
 const BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:4000/api').replace(/\/+$/, '')
-const TOKEN_KEY = 'vetzora:token'
+export const TOKEN_KEY = 'vetzora:token'
 const REQUEST_TIMEOUT_MS = 20000
+const AUTH_STORAGE_KEYS = [
+  'token',
+  'cache:user',
+  'google-signin-pending',
+  'google-signin-error',
+] as const
 
 export class ApiError extends Error {
   status: number
@@ -23,6 +29,27 @@ export const setToken = (token: string | null) => {
     if (token) localStorage.setItem(TOKEN_KEY, token)
     else localStorage.removeItem(TOKEN_KEY)
   } catch { /* storage blocked: user will need to log in again next visit */ }
+}
+
+/**
+ * Removes every cached login/user token so a signed-out browser can never restore
+ * a session from localStorage or sessionStorage (including pre-rebrand keys).
+ */
+export function clearAuthStorage() {
+  for (const storage of [window.localStorage, window.sessionStorage]) {
+    try {
+      for (const prefix of ['vetzora:', 'petnexa:']) {
+        for (const suffix of AUTH_STORAGE_KEYS) storage.removeItem(`${prefix}${suffix}`)
+      }
+      // Drop any Firebase web SDK auth snapshots kept by older builds.
+      for (let i = storage.length - 1; i >= 0; i -= 1) {
+        const key = storage.key(i)
+        if (key && (key.startsWith('firebase:authUser:') || key === 'firebaseui.auth')) storage.removeItem(key)
+      }
+    } catch {
+      /* storage blocked: there is nothing persisted to clear */
+    }
+  }
 }
 
 const authHeaders = (): Record<string, string> => {

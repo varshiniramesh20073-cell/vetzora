@@ -361,8 +361,19 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
         city,
         date: now(),
         author: store.user.name,
+        comments: [],
       }
       store.alerts.unshift(alert)
+      saveStore(store)
+      return clone(alert) as T
+    }
+    if (parts.length === 3 && parts[2] === 'comments' && verb === 'POST') {
+      const store = getStore()
+      const text = (typeof payload.text === 'string' ? payload.text : '').trim().slice(0, 300)
+      if (!text) throw new LocalApiError(400, 'Write a comment first.')
+      const alert = store.alerts.find((a) => a.id === parts[1])
+      if (!alert) throw new LocalApiError(404, 'Alert not found.')
+      alert.comments = [...(alert.comments ?? []), { id: randomHex(8), author: store.user.name, text, createdAt: now() }]
       saveStore(store)
       return clone(alert) as T
     }

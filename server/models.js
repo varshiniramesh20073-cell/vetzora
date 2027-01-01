@@ -121,6 +121,21 @@ postSchema.index({ authorId: 1 })
 
 export const Post = model('Post', postSchema)
 
+const alertCommentSchema = new Schema({
+  author: String,
+  text: String,
+  createdAt: { type: Date, default: Date.now },
+}, {
+  versionKey: false,
+  toJSON: {
+    virtuals: true,
+    transform: (_doc, ret) => {
+      delete ret._id
+      return ret
+    },
+  },
+})
+
 const alertSchema = new Schema({
   petType: String,
   breed: String,
@@ -128,6 +143,8 @@ const alertSchema = new Schema({
   city: String,
   date: String,
   author: String,
+  // Replies from signed-in users asking about the newborn litter.
+  comments: { type: [alertCommentSchema], default: [] },
 }, opts)
 
 export const Alert = model('Alert', alertSchema)

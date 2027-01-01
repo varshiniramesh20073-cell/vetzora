@@ -33,9 +33,9 @@ export const SEED_POSTS: Post[] = [
 ]
 
 export const SEED_ALERTS: LitterAlert[] = [
-  { id: 'a1', petType: 'Dog', breed: 'Indie', count: 5, city: 'Salem', date: hoursAgo(30), author: 'Suresh P.' },
-  { id: 'a2', petType: 'Cat', breed: 'Persian', count: 3, city: 'Erode', date: hoursAgo(80), author: 'Anitha M.' },
-  { id: 'a3', petType: 'Rabbit', breed: 'Holland Lop', count: 4, city: 'Coimbatore', date: hoursAgo(120), author: 'Vimal T.' },
+  { id: 'a1', petType: 'Dog', breed: 'Indie', count: 5, city: 'Salem', date: hoursAgo(30), author: 'Suresh P.', comments: [] },
+  { id: 'a2', petType: 'Cat', breed: 'Persian', count: 3, city: 'Erode', date: hoursAgo(80), author: 'Anitha M.', comments: [] },
+  { id: 'a3', petType: 'Rabbit', breed: 'Holland Lop', count: 4, city: 'Coimbatore', date: hoursAgo(120), author: 'Vimal T.', comments: [] },
 ]
 
 export const PRODUCTS: Product[] = [

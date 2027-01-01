@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   EmailAuthProvider,
   createUserWithEmailAndPassword,
@@ -13,7 +13,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth'
 import type { PetType, SignupRole, User } from '../types'
-import { ApiError, api, errorText, getToken, setToken } from '../lib/api'
+import { ApiError, TOKEN_KEY, api, clearAuthStorage, errorText, getToken, setToken } from '../lib/api'
 import { clearCachedAccount, readCachedUser, writeCachedUser } from '../lib/cache'
 import { clearNotifications, clearPreferredReminderTime, ensureWelcomeNotification } from '../lib/notifications'
 import { resetSessionSync, seedSession, startSessionSync } from '../lib/sessionSync'
@@ -170,6 +170,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   })
   const [user, setUser] = useState<User | null>(boot.user)
   const [loading, setLoading] = useState(boot.loading)
+  // Bumped on logout so any in-flight restore/sign-in request cannot log the user back in.
+  const sessionEpochRef = useRef(0)
+  const signedOutRef = useRef(false)
 
   // Restore the session from the saved token.
   useEffect(() => {
@@ -177,6 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(false)
       return
     }
+    const epoch = sessionEpochRef.current
     const sync = startSessionSync()
     if (!sync) {
       setLoading(false)
@@ -185,12 +189,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     let cancelled = false
     sync.user
       .then((fresh) => {
-        if (cancelled) return
+        // A logout or explicit sign-in happened while this check was in flight.
+        if (cancelled || sessionEpochRef.current !== epoch || signedOutRef.current || getToken() === null) return
         writeCachedUser(fresh)
         setUser(fresh)
       })
       .catch((e) => {
-        if (cancelled) return
+        if (cancelled || sessionEpochRef.current !== epoch || signedOutRef.current) return
         if (isUnauthorized(e)) {
           resetSessionSync()
           setToken(null)
@@ -213,7 +218,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // Keep other open tabs in sync when one of them logs out.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== TOKEN_KEY) return
+      if (event.newValue !== null) return
+      // Another tab removed the login token: drop local auth state without hitting the API.
+      resetSessionSync()
+      clearAuthStorage()
+      writeCachedUser(null)
+      setLoading(false)
+      setUser(null)
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
   const startSession = useCallback((res: AuthResponse) => {
+    signedOutRef.current = false
+    sessionEpochRef.current += 1
     setToken(res.token)
     seedSession(res.token, res.user)
     if (res.created) ensureWelcomeNotification(res.user.id)
@@ -236,6 +259,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!isFirebaseConfigured()) return
     let cancelled = false
+    const epoch = sessionEpochRef.current
     let auth: ReturnType<typeof getFirebaseAuth>
     try {
       auth = getFirebaseAuth()
@@ -248,6 +272,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (cancelled || !result?.user) return
         const pending = readGooglePending()
         clearGooglePending()
+        // The user logged out while the redirect was being resolved: never sign them back in.
+        if (signedOutRef.current || sessionEpochRef.current !== epoch) {
+          await safeSignOut()
+          return
+        }
         setLoading(true)
         try {
           const extra: Record<string, unknown> = { signUp: pending?.signUp === true }
@@ -259,7 +288,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (hint?.petType) extra.petType = hint.petType
           if (hint?.role) extra.role = hint.role
           const res = await exchangeFirebase(result.user, extra)
-          if (!cancelled) startSession(res)
+          if (cancelled) return
+          if (signedOutRef.current || sessionEpochRef.current !== epoch) {
+            await safeSignOut()
+            return
+          }
+          startSession(res)
         } catch (e) {
           if (!cancelled) {
             await safeSignOut()
@@ -496,14 +530,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [user])
 
   const logout = useCallback(() => {
-    void safeSignOut()
-    setToken(null)
+    // Invalidate any in-flight restore/sign-in so it cannot put the user back in.
+    signedOutRef.current = true
+    sessionEpochRef.current += 1
+    // Ask the API to clear any backend session/cookie while the token is still attached.
+    const serverLogout = api('/auth/logout', 'POST').catch(() => {})
+    // Clear every piece of client auth state before showing the public Home page.
     resetSessionSync()
+    setToken(null)
+    clearAuthStorage()
     writeCachedUser(null)
     setLoading(false)
     setUser(null)
     replaceRouteUrl('home')
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+    // Sign out of Firebase (clears its persisted auth state) and finish server cleanup.
+    void Promise.allSettled([safeSignOut(), serverLogout]).then(() => {
+      // Remove anything Firebase or the API wrote back during cleanup.
+      if (signedOutRef.current) {
+        setToken(null)
+        clearAuthStorage()
+      }
+    })
   }, [])
 
   const deleteAccount = useCallback(() => {

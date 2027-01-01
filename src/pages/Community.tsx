@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Baby, Bell, BellRing, Heart, MapPin, MessageCircle, Plus, Send, ShoppingBag, Sparkles, type LucideIcon } from 'lucide-react'
+import { Baby, Heart, MapPin, MessageCircle, Plus, Send, ShoppingBag, Sparkles, type LucideIcon } from 'lucide-react'
 import Modal from '../components/Modal'
 import Field from '../components/Field'
 import PetAvatar from '../components/PetAvatar'
@@ -166,10 +166,77 @@ function Feed() {
   )
 }
 
+function AlertCard({ alert, index, onUpdated }: { alert: LitterAlert; index: number; onUpdated: (alert: LitterAlert) => void }) {
+  const toast = useToast()
+  const [comment, setComment] = useState('')
+  const [sending, setSending] = useState(false)
+  const comments = alert.comments ?? []
+
+  const addComment = async (e: FormEvent) => {
+    e.preventDefault()
+    const text = comment.trim()
+    if (!text || sending) return
+    setSending(true)
+    try {
+      const updated = await api<LitterAlert>(`/alerts/${alert.id}/comments`, 'POST', { text })
+      onUpdated({ ...updated, comments: updated.comments ?? [] })
+      setComment('')
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      setSending(false)
+    }
+  }
+
+  return (
+    <article style={{ animationDelay: `${Math.min(index, 5) * 60}ms` }} className="card animate-fade-up p-5">
+      <PetAvatar type={alert.petType} size="lg" />
+      <h3 className="mt-4 text-lg font-bold">{alert.count} {alert.breed} {alert.petType === 'Other' ? 'pets' : `${alert.petType.toLowerCase()}${alert.count > 1 ? 's' : ''}`}</h3>
+      <p className="mt-1 flex items-center gap-1.5 text-sm text-ink-500"><MapPin className="h-3.5 w-3.5" /> {alert.city}</p>
+      <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-500"><Baby className="h-3.5 w-3.5" /> Born {timeAgo(alert.date)} · by {alert.author}</p>
+
+      <section className="mt-4 border-t border-ink-100 pt-3" aria-label={`Comments on the ${alert.breed} litter`}>
+        <p className="flex items-center gap-1.5 text-sm font-semibold">
+          <MessageCircle className="h-4 w-4" /> Comments
+          {comments.length > 0 && <span className="text-xs font-medium text-ink-500">({comments.length})</span>}
+        </p>
+        {comments.length > 0 ? (
+          <ul className="mt-2 space-y-2">
+            {comments.map((c) => (
+              <li key={c.id} className="rounded-xl bg-ink-50 px-3 py-2 text-sm">
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="truncate font-semibold">{c.author}</span>
+                  {c.createdAt && <span className="shrink-0 text-[11px] text-ink-500">{timeAgo(c.createdAt)}</span>}
+                </div>
+                <p className="mt-0.5 whitespace-pre-wrap break-words text-ink-700">{c.text}</p>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-xs text-ink-500">No comments yet. Ask if this newborn is available.</p>
+        )}
+        <form onSubmit={addComment} className="mt-3 flex gap-2">
+          <input
+            className="input min-w-0 flex-1"
+            value={comment}
+            onChange={(e) => setComment(e.target.value)}
+            placeholder="Ask about this litter…"
+            maxLength={300}
+            aria-label={`Write a comment about the ${alert.breed} litter`}
+            disabled={sending}
+          />
+          <button type="submit" className="btn-dark px-3" disabled={!comment.trim() || sending} aria-label="Send comment">
+            <Send className="h-4 w-4" />
+          </button>
+        </form>
+      </section>
+    </article>
+  )
+}
+
 function Alerts() {
   const { user } = useAuth()
   const toast = useToast()
-  const { updateProfile } = useAuth()
   const [alerts, setAlerts] = useState<LitterAlert[] | null>(null)
   const [modal, setModal] = useState(false)
   const [form, setForm] = useState({ petType: 'Dog' as PetType, breed: '', count: 1, city: user?.city ?? '' })
@@ -181,20 +248,16 @@ function Alerts() {
 
   if (!user) return null
   if (!alerts) return <p className="py-10 text-center text-ink-500">Loading alerts...</p>
-  const saved = user.savedAlerts ?? []
 
-  const toggle = (id: string) => {
-    const on = saved.includes(id)
-    updateProfile({ savedAlerts: on ? saved.filter((x) => x !== id) : [...saved, id] })
-    toast(on ? 'Reminder removed' : 'We will remind you about this litter')
-  }
+  const replaceAlert = (updated: LitterAlert) =>
+    setAlerts((list) => (list ?? []).map((a) => (a.id === updated.id ? updated : a)))
 
   const announce = async (e: FormEvent) => {
     e.preventDefault()
     if (!form.city.trim()) return
     try {
       const created = await api<LitterAlert>('/alerts', 'POST', form)
-      setAlerts((a) => [created, ...(a ?? [])])
+      setAlerts((a) => [{ ...created, comments: created.comments ?? [] }, ...(a ?? [])])
       setModal(false)
       toast('Litter alert posted')
     } catch (err) { toast(errorText(err), 'error') }
@@ -203,26 +266,13 @@ function Alerts() {
   return (
     <div>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-ink-500">New litters announced by owners. Tap the bell to get a reminder.</p>
+        <p className="text-sm text-ink-500">New litters announced by owners. Leave a comment to ask about availability.</p>
         <button className="btn-primary" onClick={() => setModal(true)}><Plus className="h-4 w-4" /> Announce a litter</button>
       </div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-        {alerts.map((a, i) => {
-          const on = saved.includes(a.id)
-          return (
-            <article key={a.id} style={{ animationDelay: `${Math.min(i, 5) * 60}ms` }} className="card animate-fade-up p-5">
-              <div className="flex items-start justify-between">
-                <PetAvatar type={a.petType} size="lg" />
-                <button onClick={() => toggle(a.id)} aria-pressed={on} aria-label={on ? 'Remove reminder' : 'Remind me'} className={`rounded-xl p-2.5 transition active:scale-90 ${on ? 'bg-brand-500 text-white' : 'bg-ink-50 text-ink-700 hover:bg-ink-100'}`}>
-                  {on ? <BellRing className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
-                </button>
-              </div>
-              <h3 className="mt-4 text-lg font-bold">{a.count} {a.breed} {a.petType === 'Other' ? 'pets' : `${a.petType.toLowerCase()}${a.count > 1 ? 's' : ''}`}</h3>
-              <p className="mt-1 flex items-center gap-1.5 text-sm text-ink-500"><MapPin className="h-3.5 w-3.5" /> {a.city}</p>
-              <p className="mt-3 flex items-center gap-1.5 text-xs text-ink-500"><Baby className="h-3.5 w-3.5" /> Born {timeAgo(a.date)} · by {a.author}</p>
-            </article>
-          )
-        })}
+        {alerts.map((a, i) => (
+          <AlertCard key={a.id} alert={a} index={i} onUpdated={replaceAlert} />
+        ))}
       </div>
 
       <Modal open={modal} onClose={() => setModal(false)} title="Announce a litter">

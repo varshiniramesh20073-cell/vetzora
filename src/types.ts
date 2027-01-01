@@ -162,6 +162,13 @@ export interface Post {
   comments: PostComment[]
 }
 
+export interface AlertComment {
+  id: string
+  author: string
+  text: string
+  createdAt: string
+}
+
 export interface LitterAlert {
   id: string
   petType: PetType
@@ -170,6 +177,7 @@ export interface LitterAlert {
   city: string
   date: string
   author: string
+  comments?: AlertComment[]
 }
 
 export type ProductCategory = 'Food' | 'Toys' | 'Care' | 'Beds' | 'Wear'

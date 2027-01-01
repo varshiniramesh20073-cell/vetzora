@@ -421,6 +421,19 @@ r.post('/reset-password', resetLimiter, async (req, res) => {
   }
 })
 
+// Clears any session cookies so a signed-out browser cannot be restored by the server.
+// The app's JWT travels in the Authorization header, so the client also deletes it.
+r.post('/logout', (req, res) => {
+  const cookieNames = new Set(['vetzora_token', 'token', 'session'])
+  for (const part of String(req.headers.cookie ?? '').split(';')) {
+    const name = part.split('=')[0]?.trim()
+    if (name) cookieNames.add(name)
+  }
+  for (const name of cookieNames) res.clearCookie(name, { path: '/' })
+  res.set('Cache-Control', 'no-store')
+  res.json({ ok: true })
+})
+
 r.get('/me', requireAuth, async (req, res) => {
   const user = await User.findById(req.userId).select('-passwordHash -__v -tokenVersion').lean()
   if (!user) return res.status(401).json({ error: 'Please log in again.' })
