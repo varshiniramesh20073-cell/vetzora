@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import bcrypt from 'bcryptjs'
 import { Activity, Alert, PasswordResetOtp, Pet, Post, Product, User, Vaccine } from '../models.js'
-import { requireAdmin, requireAuth, requireOwner } from '../middleware.js'
+import { requireAdmin, requireAuth, requireOwner } from '../authMiddleware.js'
 import { accountTypeOf, roleOf } from '../roles.js'
 import { validatePassword } from '../passwordRules.js'
 import { toClient } from '../serialize.js'
