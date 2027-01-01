@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { Pet, Vaccine } from '../models.js'
-import { requireAuth } from '../middleware.js'
+import { requireAuth } from '../authMiddleware.js'
 import { toClient } from '../serialize.js'
 
 const r = Router()
