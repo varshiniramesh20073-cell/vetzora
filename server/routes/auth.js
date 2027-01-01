@@ -126,13 +126,21 @@ r.post('/signup', async (req, res) => {
   if (await User.exists({ email: mail })) {
     return res.status(409).json({ error: 'An account with this email already exists. Log in instead.' })
   }
-  const user = await User.create({
-    name: cleanText(name, 80), email: mail, phone: (phone ?? '').trim(), city: (city ?? '').trim(),
-    passwordHash: await bcrypt.hash(password, 10),
-    role: 'pet_owner',
-    accountType: 'pet_owner',
-    onboardingCompleted: false,
-  })
+  let user
+  try {
+    user = await User.create({
+      name: cleanText(name, 80), email: mail, phone: (phone ?? '').trim(), city: (city ?? '').trim(),
+      passwordHash: await bcrypt.hash(password, 10),
+      role: 'pet_owner',
+      accountType: 'pet_owner',
+      onboardingCompleted: false,
+    })
+  } catch (err) {
+    if (err?.code === 11000) {
+      return res.status(409).json({ error: 'An account with this email already exists. Log in instead.' })
+    }
+    throw err
+  }
   if (petName?.trim()) {
     await Pet.create({ ownerId: user.id, name: petName.trim(), type: petType || 'Dog', breed: '', gender: 'Male', birthDate: '' })
   }
@@ -279,6 +287,16 @@ r.post('/firebase', async (req, res) => {
   } catch (err) {
     console.error('[auth/firebase]', err)
     if (err?.code === 11000) {
+      // A concurrent retry for the same Firebase user may have created the account first.
+      // Return that account instead of failing a login that already succeeded server-side.
+      try {
+        const existing = await User.findOne({ firebaseUid: decoded.uid })
+        if (existing) {
+          if (existing.blocked) return res.status(403).json({ error: 'This account is blocked. Contact the Vetzora team.' })
+          const plain = typeof existing.toObject === 'function' ? existing.toObject() : existing
+          return res.json({ token: signToken(String(existing._id), existing.tokenVersion ?? 0), user: withRole(toClient(plain)), created: false })
+        }
+      } catch { /* fall through to the duplicate-email response */ }
       return res.status(409).json({ error: 'An account with this email already exists. Log in instead.' })
     }
     return res.status(500).json({ error: 'Could not complete sign-in. Please try again.' })
@@ -401,15 +419,20 @@ r.post('/reset-password', resetLimiter, async (req, res) => {
     const { user, record } = result
 
     if (user.blocked) return res.status(403).json({ error: 'This account is blocked. Contact the Vetzora team.' })
+    // Atomically claim the single-use OTP so two concurrent reset requests cannot both succeed.
+    const claimed = await PasswordResetOtp.findOneAndUpdate(
+      { _id: record._id, used: false },
+      { $set: { used: true, usedAt: new Date() } },
+      { new: true },
+    )
+    if (!claimed) {
+      return res.status(400).json({ error: 'This OTP has already been used. Please request a new one.' })
+    }
     user.passwordHash = await bcrypt.hash(next, 10)
     user.mustChangePassword = false
     // Invalidate old sessions; the response below issues a fresh token for this login.
     user.tokenVersion = (user.tokenVersion ?? 0) + 1
     await user.save()
-
-    record.used = true
-    record.usedAt = new Date()
-    await record.save()
 
     return res.json({
       token: signToken(String(user._id), user.tokenVersion),

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import {
   CalendarDays,
   Check,
@@ -8,6 +8,7 @@ import {
   Egg,
   Folder,
   FolderOpen,
+  Loader2,
   Milk,
   Minus,
   PawPrint,
@@ -22,6 +23,7 @@ import Field from '../../components/Field'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { useFarmActivities } from '../../hooks/useFarmActivities'
+import { useSubmitGuard } from '../../lib/mutationGuard'
 import type { FarmActivity, FarmActivityEntry, FarmAnimalType, PoultryVariant } from '../../types'
 import { formatDate, todayISO } from '../../lib/utils'
 import {
@@ -65,34 +67,55 @@ export default function ActivityTracker() {
   const [addOpen, setAddOpen] = useState(false)
   const [newType, setNewType] = useState<FarmAnimalType | ''>('')
   const [deleting, setDeleting] = useState<FarmActivity | null>(null)
+  const createGuard = useSubmitGuard()
+  const deleteGuard = useSubmitGuard()
+  const exportLockRef = useRef(false)
+  const [exporting, setExporting] = useState(false)
 
   const today = todayISO()
   const totalEntries = activities.reduce((total, activity) => total + activity.entries.length, 0)
 
   if (!user) return null
 
+  const closeAddModal = () => {
+    if (createGuard.busy) return
+    setAddOpen(false)
+    setNewType('')
+  }
+
   const createActivity = (e: FormEvent) => {
     e.preventDefault()
     if (!newType) return
-    const activity = addActivity(newType)
-    setAddOpen(false)
-    setNewType('')
-    toast(`${activity.name} added`)
+    void createGuard.run(async () => {
+      const activity = addActivity(newType)
+      setAddOpen(false)
+      setNewType('')
+      toast(`${activity.name} added`)
+    })
   }
 
   const exportCsv = () => {
-    if (totalEntries === 0) return
-    downloadCsv(`vetzora-farm-activity-${today}.csv`, activitiesToCsv(activities))
-    toast(`Exported ${totalEntries} ${totalEntries === 1 ? 'entry' : 'entries'} to CSV`)
+    if (totalEntries === 0 || exportLockRef.current) return
+    exportLockRef.current = true
+    setExporting(true)
+    try {
+      downloadCsv(`vetzora-farm-activity-${today}.csv`, activitiesToCsv(activities))
+      toast(`Exported ${totalEntries} ${totalEntries === 1 ? 'entry' : 'entries'} to CSV`)
+    } finally {
+      window.setTimeout(() => {
+        exportLockRef.current = false
+        setExporting(false)
+      }, 700)
+    }
   }
 
   return (
     <div className="container-x py-8 sm:py-10">
       <div className="mb-6 flex flex-wrap items-center justify-end gap-2">
-        <button type="button" className="btn-ghost px-4 py-2.5" onClick={exportCsv} disabled={totalEntries === 0} title={totalEntries === 0 ? 'Add an entry first' : 'Export all entries as CSV'}>
-          <Download className="h-4 w-4" /> Export CSV
+        <button type="button" className="btn-ghost px-4 py-2.5" onClick={exportCsv} disabled={totalEntries === 0 || exporting} title={totalEntries === 0 ? 'Add an entry first' : 'Export all entries as CSV'}>
+          {exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} {exporting ? 'Exporting…' : 'Export CSV'}
         </button>
-        <button type="button" className="btn-primary px-4 py-2.5" onClick={() => { setNewType(''); setAddOpen(true) }}>
+        <button type="button" className="btn-primary px-4 py-2.5" onClick={() => { setNewType(''); setAddOpen(true) }} disabled={createGuard.busy}>
           <Plus className="h-4 w-4" /> Add Activity
         </button>
       </div>
@@ -121,7 +144,7 @@ export default function ActivityTracker() {
         )}
       </div>
 
-      <Modal open={addOpen} onClose={() => { setAddOpen(false); setNewType('') }} title="Add Activity">
+      <Modal open={addOpen} onClose={closeAddModal} title="Add Activity">
         <form onSubmit={createActivity} className="grid gap-4">
           <div>
             <p className="label" id="farm-animal-type-label">Choose animal type</p>
@@ -134,6 +157,7 @@ export default function ActivityTracker() {
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    disabled={createGuard.busy}
                     onClick={() => setNewType(animal.key)}
                     className={`flex items-start gap-3 rounded-2xl border p-3 text-left transition ${
                       selected
@@ -154,32 +178,35 @@ export default function ActivityTracker() {
             </div>
           </div>
           <div className="flex justify-end gap-3">
-            <button type="button" className="btn-ghost" onClick={() => { setAddOpen(false); setNewType('') }}>Cancel</button>
-            <button type="submit" className="btn-primary" disabled={!newType}>
-              <Plus className="h-4 w-4" /> Create activity
+            <button type="button" className="btn-ghost" onClick={closeAddModal} disabled={createGuard.busy}>Cancel</button>
+            <button type="submit" className="btn-primary" disabled={!newType || createGuard.busy}>
+              {createGuard.busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Creating…</> : <><Plus className="h-4 w-4" /> Create activity</>}
             </button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={deleting !== null} onClose={() => setDeleting(null)} title="Delete this activity?">
+      <Modal open={deleting !== null} onClose={() => { if (!deleteGuard.busy) setDeleting(null) }} title="Delete this activity?">
         <p className="text-sm text-ink-700">
           This removes <span className="font-semibold text-ink-900">{deleting?.name}</span> and all of its logged entries. This cannot be undone.
         </p>
         <div className="mt-6 flex justify-end gap-3">
-          <button type="button" className="btn-ghost" onClick={() => setDeleting(null)}>Keep activity</button>
+          <button type="button" className="btn-ghost" onClick={() => setDeleting(null)} disabled={deleteGuard.busy}>Keep activity</button>
           <button
             type="button"
             className="btn bg-red-600 text-white hover:bg-red-700"
+            disabled={deleteGuard.busy}
             onClick={() => {
-              if (deleting) {
-                deleteActivity(deleting.id)
-                toast(`${deleting.name} deleted`)
-              }
-              setDeleting(null)
+              const target = deleting
+              if (!target) return
+              void deleteGuard.run(async () => {
+                deleteActivity(target.id)
+                toast(`${target.name} deleted`)
+                setDeleting(null)
+              })
             }}
           >
-            Delete activity
+            {deleteGuard.busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Deleting…</> : 'Delete activity'}
           </button>
         </div>
       </Modal>
@@ -206,6 +233,7 @@ function ActivityCard({ activity, userId, onRename, onDelete, onAddEntry, onUpda
   const [renaming, setRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState(activity.name)
   const [renameError, setRenameError] = useState('')
+  const renameGuard = useSubmitGuard()
 
   const entries = [...activity.entries].sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))
   const totalRevenue = entries.reduce((sum, entry) => sum + entry.revenue, 0)
@@ -232,9 +260,11 @@ function ActivityCard({ activity, userId, onRename, onDelete, onAddEntry, onUpda
       setRenameError('Enter an activity name.')
       return
     }
-    onRename(activity.id, clean)
-    setRenaming(false)
-    toast('Activity renamed')
+    void renameGuard.run(async () => {
+      onRename(activity.id, clean)
+      setRenaming(false)
+      toast('Activity renamed')
+    })
   }
 
   const onAdd = (input: Parameters<ActivityCardProps['onAddEntry']>[1]) => onAddEntry(activity.id, input)
@@ -269,19 +299,20 @@ function ActivityCard({ activity, userId, onRename, onDelete, onAddEntry, onUpda
             <input
               className="input min-w-0 flex-1 py-2"
               value={renameValue}
+              disabled={renameGuard.busy}
               onChange={(e) => { setRenameValue(e.target.value); setRenameError('') }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') { e.preventDefault(); saveRename() }
-                if (e.key === 'Escape') setRenaming(false)
+                if (e.key === 'Escape' && !renameGuard.busy) setRenaming(false)
               }}
               aria-label="Activity name"
               maxLength={80}
               autoFocus
             />
-            <button type="button" className="rounded-xl bg-brand-600 p-2.5 text-white transition hover:bg-brand-700" onClick={saveRename} aria-label="Save activity name">
-              <Check className="h-4 w-4" />
+            <button type="button" className="rounded-xl bg-brand-600 p-2.5 text-white transition hover:bg-brand-700 disabled:opacity-60" onClick={saveRename} disabled={renameGuard.busy} aria-label="Save activity name">
+              {renameGuard.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
             </button>
-            <button type="button" className="rounded-xl p-2.5 text-ink-500 transition hover:bg-ink-50 hover:text-ink-900" onClick={() => setRenaming(false)} aria-label="Cancel rename">
+            <button type="button" className="rounded-xl p-2.5 text-ink-500 transition hover:bg-ink-50 hover:text-ink-900" onClick={() => setRenaming(false)} disabled={renameGuard.busy} aria-label="Cancel rename">
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -430,6 +461,8 @@ function EntryRow({ entry, kind, activityName, onEdit, onDelete }: EntryRowProps
       ? `${entry.eggCount ?? 0} eggs @ ${money(entry.pricePerEgg ?? 0)}/egg`
       : (entry.notes || 'Livestock log entry')
 
+  const deleteGuard = useSubmitGuard()
+
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-2xl border border-ink-100 bg-white px-3.5 py-3">
       <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-ink-50 text-ink-600">
@@ -454,7 +487,8 @@ function EntryRow({ entry, kind, activityName, onEdit, onDelete }: EntryRowProps
         <button
           type="button"
           onClick={onEdit}
-          className="rounded-lg p-2 text-ink-400 transition hover:bg-ink-50 hover:text-ink-900"
+          disabled={deleteGuard.busy}
+          className="rounded-lg p-2 text-ink-400 transition hover:bg-ink-50 hover:text-ink-900 disabled:opacity-50"
           aria-label={`Edit entry from ${formatDate(entry.date)}`}
           title="Edit entry"
         >
@@ -462,12 +496,13 @@ function EntryRow({ entry, kind, activityName, onEdit, onDelete }: EntryRowProps
         </button>
         <button
           type="button"
-          onClick={onDelete}
-          className="rounded-lg p-2 text-ink-400 transition hover:bg-red-50 hover:text-red-600"
+          onClick={() => void deleteGuard.run(async () => { onDelete() })}
+          disabled={deleteGuard.busy}
+          className="rounded-lg p-2 text-ink-400 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
           aria-label={`Delete entry from ${formatDate(entry.date)}`}
           title="Delete entry"
         >
-          <Trash2 className="h-4 w-4" />
+          {deleteGuard.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
         </button>
       </div>
     </li>
@@ -582,6 +617,7 @@ function MilkForm({ userId, activityName, entry, onAdd, onUpdate, onSaved }: {
   const [date, setDate] = useState(entry?.date ?? todayISO())
   const [time, setTime] = useState(entry?.time ?? (entry ? '' : nowTime()))
   const [error, setError] = useState('')
+  const submitGuard = useSubmitGuard()
 
   const litresNum = inputNum(litres) ?? 0
   const priceNum = inputNum(price) ?? 0
@@ -589,32 +625,35 @@ function MilkForm({ userId, activityName, entry, onAdd, onUpdate, onSaved }: {
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (submitGuard.busy) return
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError('Choose a date for this entry.')
     if (!TIME_PATTERN.test(time)) return setError('Choose a time for this entry.')
     if (litresNum <= 0) return setError('Enter litres for this entry.')
     if (priceNum <= 0) return setError('Enter the price per litre.')
 
-    savePrice(userId, 'milk', alwaysPrice ? String(priceNum) : '')
-    const payload: MilkEntryInput = {
-      date,
-      time,
-      animalName: activityName.trim() || entry?.animalName || 'Cow',
-      litres: litresNum,
-      morningLitres: undefined,
-      eveningLitres: undefined,
-      pricePerLitre: priceNum,
-      revenue: previewRevenue,
-      cost: undefined,
-    }
-    if (editing) {
-      onUpdate(payload)
-      toast(`Milk entry updated for ${formatDate(date)}`)
-    } else {
-      onAdd(payload)
-      toast(`Milk entry saved for ${formatDate(date)}`)
-    }
-    setError('')
-    onSaved?.()
+    void submitGuard.run(async () => {
+      savePrice(userId, 'milk', alwaysPrice ? String(priceNum) : '')
+      const payload: MilkEntryInput = {
+        date,
+        time,
+        animalName: activityName.trim() || entry?.animalName || 'Cow',
+        litres: litresNum,
+        morningLitres: undefined,
+        eveningLitres: undefined,
+        pricePerLitre: priceNum,
+        revenue: previewRevenue,
+        cost: undefined,
+      }
+      if (editing) {
+        onUpdate(payload)
+        toast(`Milk entry updated for ${formatDate(date)}`)
+      } else {
+        onAdd(payload)
+        toast(`Milk entry saved for ${formatDate(date)}`)
+      }
+      setError('')
+      onSaved?.()
+    })
   }
 
   return (
@@ -646,8 +685,10 @@ function MilkForm({ userId, activityName, entry, onAdd, onUpdate, onSaved }: {
       </div>
       {error && <p className="rounded-xl bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700" role="alert">{error}</p>}
       <div className="flex justify-end">
-        <button type="submit" className="btn-primary">
-          {editing ? <><Check className="h-4 w-4" /> Save changes</> : <><Plus className="h-4 w-4" /> Add milk entry</>}
+        <button type="submit" className="btn-primary" disabled={submitGuard.busy}>
+          {submitGuard.busy
+            ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving…</>
+            : editing ? <><Check className="h-4 w-4" /> Save changes</> : <><Plus className="h-4 w-4" /> Add milk entry</>}
         </button>
       </div>
     </form>
@@ -680,6 +721,7 @@ function EggForm({ userId, entry, onAdd, onUpdate, onSaved }: {
   const [date, setDate] = useState(entry?.date ?? todayISO())
   const [cost, setCost] = useState(entry?.cost !== undefined ? String(entry.cost) : '')
   const [error, setError] = useState('')
+  const submitGuard = useSubmitGuard()
 
   const countNum = inputNum(eggCount) ?? 0
   const priceNum = inputNum(price) ?? 0
@@ -687,30 +729,33 @@ function EggForm({ userId, entry, onAdd, onUpdate, onSaved }: {
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (submitGuard.busy) return
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError('Choose a date for this entry.')
     if (countNum <= 0) return setError('Enter the number of eggs.')
     if (priceNum <= 0) return setError('Enter the price per egg.')
     const costNum = inputNum(cost)
     if (cost.trim() !== '' && (costNum === undefined || costNum < 0)) return setError('Enter a valid feed or expense amount.')
 
-    savePrice(userId, 'egg', alwaysPrice ? String(priceNum) : '')
-    const payload: EggEntryInput = {
-      date,
-      variant,
-      eggCount: countNum,
-      pricePerEgg: priceNum,
-      revenue: previewRevenue,
-      cost: costNum && costNum > 0 ? costNum : undefined,
-    }
-    if (editing) {
-      onUpdate(payload)
-      toast(`Egg entry updated for ${formatDate(date)}`)
-    } else {
-      onAdd(payload)
-      toast(`Egg entry saved for ${formatDate(date)}`)
-    }
-    setError('')
-    onSaved?.()
+    void submitGuard.run(async () => {
+      savePrice(userId, 'egg', alwaysPrice ? String(priceNum) : '')
+      const payload: EggEntryInput = {
+        date,
+        variant,
+        eggCount: countNum,
+        pricePerEgg: priceNum,
+        revenue: previewRevenue,
+        cost: costNum && costNum > 0 ? costNum : undefined,
+      }
+      if (editing) {
+        onUpdate(payload)
+        toast(`Egg entry updated for ${formatDate(date)}`)
+      } else {
+        onAdd(payload)
+        toast(`Egg entry saved for ${formatDate(date)}`)
+      }
+      setError('')
+      onSaved?.()
+    })
   }
 
   return (
@@ -747,8 +792,10 @@ function EggForm({ userId, entry, onAdd, onUpdate, onSaved }: {
       </div>
       {error && <p className="rounded-xl bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700" role="alert">{error}</p>}
       <div className="flex justify-end">
-        <button type="submit" className="btn-primary">
-          {editing ? <><Check className="h-4 w-4" /> Save changes</> : <><Plus className="h-4 w-4" /> Add egg entry</>}
+        <button type="submit" className="btn-primary" disabled={submitGuard.busy}>
+          {submitGuard.busy
+            ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving…</>
+            : editing ? <><Check className="h-4 w-4" /> Save changes</> : <><Plus className="h-4 w-4" /> Add egg entry</>}
         </button>
       </div>
     </form>
@@ -777,9 +824,11 @@ function LivestockForm({ entry, onAdd, onUpdate, onSaved }: {
   const [revenue, setRevenue] = useState(entry ? String(entry.revenue ?? '') : '')
   const [cost, setCost] = useState(entry?.cost !== undefined ? String(entry.cost) : '')
   const [error, setError] = useState('')
+  const submitGuard = useSubmitGuard()
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (submitGuard.busy) return
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return setError('Choose a date for this entry.')
     const countNum = inputNum(count)
     if (count.trim() !== '' && (countNum === undefined || countNum < 0)) return setError('Enter a valid count.')
@@ -788,22 +837,24 @@ function LivestockForm({ entry, onAdd, onUpdate, onSaved }: {
     const costNum = inputNum(cost)
     if (cost.trim() !== '' && (costNum === undefined || costNum < 0)) return setError('Enter a valid expense amount.')
 
-    const payload: LivestockEntryInput = {
-      date,
-      count: countNum ?? 0,
-      notes: notes.trim() || undefined,
-      revenue: round2(revenueNum ?? 0),
-      cost: costNum && costNum > 0 ? costNum : undefined,
-    }
-    if (editing) {
-      onUpdate(payload)
-      toast(`Log entry updated for ${formatDate(date)}`)
-    } else {
-      onAdd(payload)
-      toast(`Log entry saved for ${formatDate(date)}`)
-    }
-    setError('')
-    onSaved?.()
+    void submitGuard.run(async () => {
+      const payload: LivestockEntryInput = {
+        date,
+        count: countNum ?? 0,
+        notes: notes.trim() || undefined,
+        revenue: round2(revenueNum ?? 0),
+        cost: costNum && costNum > 0 ? costNum : undefined,
+      }
+      if (editing) {
+        onUpdate(payload)
+        toast(`Log entry updated for ${formatDate(date)}`)
+      } else {
+        onAdd(payload)
+        toast(`Log entry saved for ${formatDate(date)}`)
+      }
+      setError('')
+      onSaved?.()
+    })
   }
 
   return (
@@ -827,8 +878,10 @@ function LivestockForm({ entry, onAdd, onUpdate, onSaved }: {
       </div>
       {error && <p className="rounded-xl bg-red-50 px-3.5 py-2.5 text-sm font-medium text-red-700" role="alert">{error}</p>}
       <div className="flex justify-end">
-        <button type="submit" className="btn-primary">
-          {editing ? <><Check className="h-4 w-4" /> Save changes</> : <><Plus className="h-4 w-4" /> Add log entry</>}
+        <button type="submit" className="btn-primary" disabled={submitGuard.busy}>
+          {submitGuard.busy
+            ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving…</>
+            : editing ? <><Check className="h-4 w-4" /> Save changes</> : <><Plus className="h-4 w-4" /> Add log entry</>}
         </button>
       </div>
     </form>

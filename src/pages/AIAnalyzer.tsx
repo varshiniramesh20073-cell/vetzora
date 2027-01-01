@@ -28,6 +28,7 @@ export default function AIAnalyzer({ embedded = false }: { embedded?: boolean })
   const toast = useToast()
   const input = useRef<HTMLInputElement>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const runningRef = useRef(false)
   const animTimer = useRef<number | undefined>(undefined)
   const [file, setFile] = useState<File | null>(null)
   const [url, setUrl] = useState('')
@@ -83,7 +84,8 @@ export default function AIAnalyzer({ embedded = false }: { embedded?: boolean })
   }
 
   const analyze = async () => {
-    if (!file || running) return
+    if (!file || runningRef.current) return
+    runningRef.current = true
     window.clearTimeout(animTimer.current)
     const controller = new AbortController()
     abortRef.current = controller
@@ -111,6 +113,7 @@ export default function AIAnalyzer({ embedded = false }: { embedded?: boolean })
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null
+        runningRef.current = false
         setRunning(false)
       }
     }
@@ -119,6 +122,7 @@ export default function AIAnalyzer({ embedded = false }: { embedded?: boolean })
   const cancel = () => {
     abortRef.current?.abort()
     abortRef.current = null
+    runningRef.current = false
     setRunning(false)
   }
 

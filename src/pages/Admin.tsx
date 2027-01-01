@@ -1,8 +1,14 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { ChevronDown, Filter } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ChevronDown, Filter, Loader2 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
-import { api, errorText } from '../lib/api'
+import { api, apiPostIdempotent, errorText } from '../lib/api'
+import {
+  clearStableRequestId,
+  stableRequestId,
+  useSubmitGuard,
+  type PendingRequest,
+} from '../lib/mutationGuard'
 import type { LitterAlert, Post, Product, VaccineRule } from '../types'
 
 const TABS = ['Dashboard', 'Users', 'Pets', 'Vaccines', 'Schedule', 'Store', 'Community'] as const
@@ -16,6 +22,8 @@ function useAdminData<T>(path: string) {
   const toast = useToast()
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState('')
+  const guard = useSubmitGuard()
+  const pendingRef = useRef<PendingRequest | null>(null)
 
   const load = useCallback(() => {
     api<T>(path)
@@ -25,17 +33,27 @@ function useAdminData<T>(path: string) {
   useEffect(load, [load])
 
   const run: Run = async (to, method, body) => {
-    try {
-      await api(to, method, body)
-      toast('Saved')
-      load()
-      return true
-    } catch (e) {
-      toast(errorText(e), 'error')
-      return false
-    }
+    const result = await guard.run(async () => {
+      try {
+        if (method === 'POST') {
+          const fingerprint = `${to}:${JSON.stringify(body ?? null)}`
+          const requestId = stableRequestId(pendingRef, fingerprint)
+          await apiPostIdempotent(to, body ?? {}, requestId)
+          clearStableRequestId(pendingRef)
+        } else {
+          await api(to, method, body)
+        }
+        toast('Saved')
+        load()
+        return true
+      } catch (e) {
+        toast(errorText(e), 'error')
+        return false
+      }
+    })
+    return result ?? false
   }
-  return { data, error, run }
+  return { data, error, run, busy: guard.busy }
 }
 
 function Status({ data, error }: { data: unknown; error: string }) {
@@ -98,7 +116,7 @@ const randomPassword = () => {
 function Users() {
   const { user } = useAuth()
   const isOwner = user?.role === 'owner'
-  const { data, error, run } = useAdminData<AdminUser[]>('/admin/users')
+  const { data, error, run, busy } = useAdminData<AdminUser[]>('/admin/users')
   const [q, setQ] = useState('')
   const blank = { name: '', email: '', password: '', role: isOwner ? 'admin' : 'pet_owner' }
   const [form, setForm] = useState(blank)
@@ -116,18 +134,18 @@ function Users() {
   return (
     <div className="space-y-5">
         <form onSubmit={create} className="card grid gap-3 p-5 sm:grid-cols-2 lg:grid-cols-5">
-          <input className="input" placeholder="Name" aria-label="Name" value={form.name} onChange={(e) => set('name', e.target.value)} required />
-          <input className="input" type="email" placeholder="Login email (username)" aria-label="Login email" autoComplete="off" value={form.email} onChange={(e) => set('email', e.target.value)} required />
+          <input className="input" placeholder="Name" aria-label="Name" value={form.name} disabled={busy} onChange={(e) => set('name', e.target.value)} required />
+          <input className="input" type="email" placeholder="Login email (username)" aria-label="Login email" autoComplete="off" value={form.email} disabled={busy} onChange={(e) => set('email', e.target.value)} required />
           <div className="flex gap-2">
-            <input className="input" placeholder="Password" aria-label="Password" autoComplete="off" minLength={8} value={form.password} onChange={(e) => set('password', e.target.value)} required />
-            <button type="button" className={small} onClick={() => set('password', randomPassword())}>Generate</button>
+            <input className="input" placeholder="Password" aria-label="Password" autoComplete="off" minLength={8} value={form.password} disabled={busy} onChange={(e) => set('password', e.target.value)} required />
+            <button type="button" className={small} onClick={() => set('password', randomPassword())} disabled={busy}>Generate</button>
           </div>
-          <select className="input" aria-label="Role" value={form.role} onChange={(e) => set('role', e.target.value)}>
+          <select className="input" aria-label="Role" value={form.role} disabled={busy} onChange={(e) => set('role', e.target.value)}>
             {isOwner && <option value="admin">Admin</option>}
             <option value="pet_owner">Pet Owner</option>
             <option value="farmer">Farmer</option>
           </select>
-          <button className="btn-primary">Create account</button>
+          <button className="btn-primary" disabled={busy}>{busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving…</> : 'Create account'}</button>
         </form>
       <Search value={q} onChange={setQ} />
       <Status data={data} error={error} />
@@ -141,7 +159,7 @@ function Users() {
               u.email,
               u.city || '-',
               isOwner && u.role !== 'owner' ? (
-                <select className="input py-1.5" aria-label={`Role of ${u.email}`} style={{ minWidth: 120 }} value={u.role} onChange={(e) => void run(`/admin/users/${u.id}`, 'PATCH', { role: e.target.value })}>
+                <select className="input py-1.5" aria-label={`Role of ${u.email}`} style={{ minWidth: 120 }} value={u.role} disabled={busy} onChange={(e) => void run(`/admin/users/${u.id}`, 'PATCH', { role: e.target.value })}>
                   <option value="pet_owner">Pet Owner</option>
                   <option value="farmer">Farmer</option>
                   <option value="admin">Admin</option>
@@ -149,9 +167,9 @@ function Users() {
               ) : u.role === 'pet_owner' ? 'Pet Owner' : u.role,
               u.role === 'owner' || (!isOwner && u.role === 'admin') ? '-' : (
                 <div className="flex gap-2">
-                  <button className={small} onClick={() => void run(`/admin/users/${u.id}`, 'PATCH', { blocked: !u.blocked })}>{u.blocked ? 'Unblock' : 'Block'}</button>
-                  {isOwner && <button className={small} onClick={() => resetPass(u)}>New password</button>}
-                  <button className={danger} onClick={() => window.confirm(`Delete ${u.email} and all their pets?`) && void run(`/admin/users/${u.id}`, 'DELETE')}>Delete</button>
+                  <button className={small} disabled={busy} onClick={() => void run(`/admin/users/${u.id}`, 'PATCH', { blocked: !u.blocked })}>{u.blocked ? 'Unblock' : 'Block'}</button>
+                  {isOwner && <button className={small} disabled={busy} onClick={() => resetPass(u)}>New password</button>}
+                  <button className={danger} disabled={busy} onClick={() => window.confirm(`Delete ${u.email} and all their pets?`) && void run(`/admin/users/${u.id}`, 'DELETE')}>Delete</button>
                 </div>
               ),
             ],
@@ -165,7 +183,7 @@ function Users() {
 interface AdminPet { id: string; name: string; type: string; breed: string; isLost?: boolean; owner: string; email: string; phone: string }
 
 function Pets() {
-  const { data, error, run } = useAdminData<AdminPet[]>('/admin/pets')
+  const { data, error, run, busy } = useAdminData<AdminPet[]>('/admin/pets')
   const [q, setQ] = useState('')
   return (
     <div className="space-y-4">
@@ -181,7 +199,7 @@ function Pets() {
               `${p.type} ${p.breed}`,
               p.owner,
               p.phone || p.email,
-              <button className={danger} onClick={() => window.confirm(`Delete ${p.name}?`) && void run(`/admin/pets/${p.id}`, 'DELETE')}>Delete</button>,
+              <button className={danger} disabled={busy} onClick={() => window.confirm(`Delete ${p.name}?`) && void run(`/admin/pets/${p.id}`, 'DELETE')}>Delete</button>,
             ],
           }))}
         />
@@ -193,7 +211,7 @@ function Pets() {
 interface AdminVaccine { id: string; name: string; dueDate: string; pet: string; owner: string; status: 'Done' | 'Overdue' | 'Upcoming' }
 
 function Vaccines() {
-  const { data, error, run } = useAdminData<AdminVaccine[]>('/admin/vaccines')
+  const { data, error, run, busy } = useAdminData<AdminVaccine[]>('/admin/vaccines')
   const [filter, setFilter] = useState('All')
   const colour = { Done: 'bg-leaf-100 text-leaf-600', Overdue: 'bg-red-50 text-red-700', Upcoming: 'bg-brand-100 text-brand-700' }
   return (
@@ -210,7 +228,7 @@ function Vaccines() {
             cells: [
               v.name, v.pet, v.owner, v.dueDate,
               <span className={`chip ${colour[v.status]}`}>{v.status}</span>,
-              <button className={small} onClick={() => void run(`/admin/vaccines/${v.id}`, 'PATCH', { done: v.status !== 'Done' })}>{v.status === 'Done' ? 'Undo' : 'Mark done'}</button>,
+              <button className={small} disabled={busy} onClick={() => void run(`/admin/vaccines/${v.id}`, 'PATCH', { done: v.status !== 'Done' })}>{v.status === 'Done' ? 'Undo' : 'Mark done'}</button>,
             ],
           }))}
         />
@@ -221,14 +239,17 @@ function Vaccines() {
 
 function Schedule() {
   const toast = useToast()
-  const { data, error, run } = useAdminData<VaccineRule[]>('/vaccine-rules')
+  const { data, error, run, busy: runBusy } = useAdminData<VaccineRule[]>('/vaccine-rules')
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
+  const uploadRef = useRef(false)
 
   const upload = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (uploadRef.current) return
     const formElement = e.currentTarget
     if (!file || !window.confirm('This replaces the whole vaccine schedule with the rows in this file. Continue?')) return
+    uploadRef.current = true
     setBusy(true)
     try {
       const csv = await file.text()
@@ -238,9 +259,12 @@ function Schedule() {
       }
     } catch {
       toast('Could not read the file.', 'error')
+    } finally {
+      uploadRef.current = false
+      setBusy(false)
     }
-    setBusy(false)
   }
+  const working = busy || runBusy
 
   return (
     <div className="space-y-4">
@@ -249,8 +273,8 @@ function Schedule() {
           In Google Sheets choose File &gt; Download &gt; Comma Separated Values (.csv), then upload it here.{' '}
           <a className="font-semibold text-brand-700 underline" href={`${import.meta.env.BASE_URL}vaccine-schedule-template.csv`} download>Download sample CSV</a>
         </p>
-        <input className="input min-w-0" type="file" accept=".csv,text/csv" aria-label="Vaccine schedule CSV" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-        <button className="btn-primary sm:w-48" disabled={!file || busy}>{busy ? 'Uploading…' : 'Upload CSV'}</button>
+        <input className="input min-w-0" type="file" accept=".csv,text/csv" aria-label="Vaccine schedule CSV" disabled={working} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        <button className="btn-primary sm:w-48" disabled={!file || working}>{working ? <><Loader2 className="h-4 w-4 animate-spin" /> Uploading…</> : 'Upload CSV'}</button>
       </form>
       <Status data={data} error={error} />
       {data && (
@@ -269,7 +293,7 @@ function Schedule() {
 const emptyProduct = { name: '', category: 'Food', price: '', blurb: '', imageUrl: '', affiliateUrl: '' }
 
 function StoreAdmin() {
-  const { data, error, run } = useAdminData<Product[]>('/products')
+  const { data, error, run, busy } = useAdminData<Product[]>('/products')
   const [form, setForm] = useState(emptyProduct)
   const [editId, setEditId] = useState<string | null>(null)
   const set = (k: keyof typeof emptyProduct, v: string) => setForm((f) => ({ ...f, [k]: v }))
@@ -289,17 +313,17 @@ function StoreAdmin() {
   return (
     <div className="space-y-5">
       <form onSubmit={save} className="card grid gap-3 p-5 sm:grid-cols-3">
-        <input className="input" placeholder="Product name" aria-label="Product name" value={form.name} onChange={(e) => set('name', e.target.value)} required />
-        <select className="input" aria-label="Category" value={form.category} onChange={(e) => set('category', e.target.value)}>
+        <input className="input" placeholder="Product name" aria-label="Product name" value={form.name} disabled={busy} onChange={(e) => set('name', e.target.value)} required />
+        <select className="input" aria-label="Category" value={form.category} disabled={busy} onChange={(e) => set('category', e.target.value)}>
           {['Food', 'Toys', 'Care', 'Beds', 'Wear'].map((c) => <option key={c}>{c}</option>)}
         </select>
-        <input className="input" type="number" min="0" placeholder="Price (Rs)" aria-label="Price" value={form.price} onChange={(e) => set('price', e.target.value)} required />
-        <input className="input sm:col-span-3" placeholder="Short description" aria-label="Description" value={form.blurb} onChange={(e) => set('blurb', e.target.value)} />
-        <input className="input" type="url" placeholder="Image link (https://, optional)" aria-label="Image link" value={form.imageUrl} onChange={(e) => set('imageUrl', e.target.value)} />
-        <input className="input" type="url" placeholder="Affiliate link (https://, optional)" aria-label="Affiliate link" value={form.affiliateUrl} onChange={(e) => set('affiliateUrl', e.target.value)} />
+        <input className="input" type="number" min="0" placeholder="Price (Rs)" aria-label="Price" value={form.price} disabled={busy} onChange={(e) => set('price', e.target.value)} required />
+        <input className="input sm:col-span-3" placeholder="Short description" aria-label="Description" value={form.blurb} disabled={busy} onChange={(e) => set('blurb', e.target.value)} />
+        <input className="input" type="url" placeholder="Image link (https://, optional)" aria-label="Image link" value={form.imageUrl} disabled={busy} onChange={(e) => set('imageUrl', e.target.value)} />
+        <input className="input" type="url" placeholder="Affiliate link (https://, optional)" aria-label="Affiliate link" value={form.affiliateUrl} disabled={busy} onChange={(e) => set('affiliateUrl', e.target.value)} />
         <div className="flex gap-2">
-          <button className="btn-primary flex-1">{editId ? 'Update product' : 'Add product'}</button>
-          {editId && <button type="button" className="btn-ghost" onClick={reset}>Cancel</button>}
+          <button className="btn-primary flex-1" disabled={busy}>{busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving…</> : (editId ? 'Update product' : 'Add product')}</button>
+          {editId && <button type="button" className="btn-ghost" onClick={reset} disabled={busy}>Cancel</button>}
         </div>
       </form>
       <Status data={data} error={error} />
@@ -311,8 +335,8 @@ function StoreAdmin() {
             cells: [
               p.name, p.category, `Rs ${p.price}`, p.affiliateUrl ? 'Yes' : 'No',
               <div className="flex gap-2">
-                <button className={small} onClick={() => edit(p)}>Edit</button>
-                <button className={danger} onClick={() => window.confirm(`Delete ${p.name}?`) && void run(`/admin/products/${p.id}`, 'DELETE')}>Delete</button>
+                <button className={small} disabled={busy} onClick={() => edit(p)}>Edit</button>
+                <button className={danger} disabled={busy} onClick={() => window.confirm(`Delete ${p.name}?`) && void run(`/admin/products/${p.id}`, 'DELETE')}>Delete</button>
               </div>,
             ],
           }))}
@@ -323,7 +347,7 @@ function StoreAdmin() {
 }
 
 function Community() {
-  const { data, error, run } = useAdminData<{ posts: Post[]; alerts: LitterAlert[] }>('/admin/community')
+  const { data, error, run, busy } = useAdminData<{ posts: Post[]; alerts: LitterAlert[] }>('/admin/community')
   if (!data) return <Status data={data} error={error} />
   return (
     <div className="space-y-6">
@@ -339,11 +363,11 @@ function Community() {
               {p.comments.map((c) => (
                 <li key={c.id} className="flex items-center gap-2">
                   <span><b>{c.author}:</b> {c.text}</span>
-                  <button className="text-xs font-semibold text-red-600" onClick={() => window.confirm('Delete this comment?') && void run(`/admin/posts/${p.id}/comments/${c.id}`, 'DELETE')}>Remove</button>
+                  <button className="text-xs font-semibold text-red-600 disabled:opacity-50" disabled={busy} onClick={() => window.confirm('Delete this comment?') && void run(`/admin/posts/${p.id}/comments/${c.id}`, 'DELETE')}>Remove</button>
                 </li>
               ))}
             </ul>,
-            <button className={danger} onClick={() => window.confirm('Delete this post?') && void run(`/admin/posts/${p.id}`, 'DELETE')}>Delete</button>,
+            <button className={danger} disabled={busy} onClick={() => window.confirm('Delete this post?') && void run(`/admin/posts/${p.id}`, 'DELETE')}>Delete</button>,
           ],
         }))}
       />
@@ -353,7 +377,7 @@ function Community() {
         rows={data.alerts.map((a) => ({
           key: a.id,
           cells: [a.author, `${a.count} ${a.breed} ${a.petType}`, a.city,
-            <button className={danger} onClick={() => window.confirm('Delete this alert?') && void run(`/admin/alerts/${a.id}`, 'DELETE')}>Delete</button>],
+            <button className={danger} disabled={busy} onClick={() => window.confirm('Delete this alert?') && void run(`/admin/alerts/${a.id}`, 'DELETE')}>Delete</button>],
         }))}
       />
     </div>

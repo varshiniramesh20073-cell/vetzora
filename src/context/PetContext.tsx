@@ -1,7 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { PawPrint } from 'lucide-react'
 import type { Pet, Vaccine } from '../types'
-import { api, errorText } from '../lib/api'
+import { api, apiPostIdempotent, errorText } from '../lib/api'
+import {
+  clearStableRequestId,
+  stableRequestId,
+  type PendingRequest,
+} from '../lib/mutationGuard'
 import { readCachedPets, writeCachedPets } from '../lib/cache'
 import { loadUnviewedPinIds, saveUnviewedPinIds } from '../lib/calendarPins'
 import { getSessionSync } from '../lib/sessionSync'
@@ -15,10 +20,10 @@ interface PetContextValue {
   addPet: (pet: Omit<Pet, 'id'>) => Promise<Pet | null>
   /** Resolves true when the change was saved to the database. */
   updatePet: (id: string, patch: Partial<Omit<Pet, 'id'>>) => Promise<boolean>
-  removePet: (id: string) => Promise<void>
+  removePet: (id: string) => Promise<boolean>
   addVaccine: (v: Omit<Vaccine, 'id'>) => Promise<boolean>
   updateVaccine: (id: string, patch: Partial<Omit<Vaccine, 'id'>>) => Promise<boolean>
-  removeVaccine: (id: string) => Promise<void>
+  removeVaccine: (id: string) => Promise<boolean>
   /** IDs of newly pinned calendar entries that have not been opened in Calendar Records. */
   unviewedPinIds: string[]
   /** Clears the unviewed state for the given pinned entries. */
@@ -53,6 +58,16 @@ export function PetProvider({ userId, children }: { userId: string; children: Re
   const petsRef = useRef(allPets)
   const vaccinesRef = useRef(allVaccines)
   const unviewedPinsRef = useRef(unviewedPinIds)
+  // In-flight locks stop double-clicked saves/deletes from overlapping optimistic updates.
+  const inFlightRef = useRef(new Set<string>())
+  const addPetRequestRef = useRef<PendingRequest | null>(null)
+  const addVaccineRequestRef = useRef<PendingRequest | null>(null)
+  const begin = (key: string) => {
+    if (inFlightRef.current.has(key)) return false
+    inFlightRef.current.add(key)
+    return true
+  }
+  const end = (key: string) => { inFlightRef.current.delete(key) }
 
   const applyUnviewedPins = useCallback((next: string[]) => {
     unviewedPinsRef.current = next
@@ -137,80 +152,122 @@ export function PetProvider({ userId, children }: { userId: string; children: Re
     vaccines,
 
     addPet: async (pet) => {
+      if (!begin('addPet')) return null
       try {
-        const created = await api<Pet>('/pets', 'POST', pet)
+        const requestId = stableRequestId(addPetRequestRef, JSON.stringify(pet))
+        const created = await apiPostIdempotent<Pet>('/pets', pet, requestId)
+        clearStableRequestId(addPetRequestRef)
         // Merge over the submitted pet so an older API that omits `photo` from its
         // response never drops the uploaded image from React state or the cache.
         const saved = { ...pet, ...created, workspace: created.workspace ?? pet.workspace ?? workspace }
-        apply([...petsRef.current, saved], vaccinesRef.current)
+        apply(
+          [...petsRef.current.filter((p) => p.id !== saved.id), saved],
+          vaccinesRef.current,
+        )
         return saved
       } catch (e) { fail(e); return null }
+      finally { end('addPet') }
     },
 
     updatePet: async (id, patch) => {
-      const before = petsRef.current
-      const optimistic = before.map((p) => (p.id === id ? { ...p, ...patch } : p))
-      apply(optimistic, vaccinesRef.current)
+      const key = `updatePet:${id}`
+      if (!begin(key)) return false
       try {
-        const saved = await api<Pet>(`/pets/${id}`, 'PATCH', patch)
-        apply(
-          petsRef.current.map((p) => (p.id === id ? { ...p, ...patch, ...saved, workspace: saved.workspace ?? p.workspace } : p)),
-          vaccinesRef.current,
-        )
-        return true
-      } catch (e) {
-        apply(before, vaccinesRef.current)
-        fail(e)
-        return false
-      }
+        const before = petsRef.current
+        const optimistic = before.map((p) => (p.id === id ? { ...p, ...patch } : p))
+        apply(optimistic, vaccinesRef.current)
+        try {
+          const saved = await api<Pet>(`/pets/${id}`, 'PATCH', patch)
+          apply(
+            petsRef.current.map((p) => (p.id === id ? { ...p, ...patch, ...saved, workspace: saved.workspace ?? p.workspace } : p)),
+            vaccinesRef.current,
+          )
+          return true
+        } catch (e) {
+          apply(before, vaccinesRef.current)
+          fail(e)
+          return false
+        }
+      } finally { end(key) }
     },
 
     removePet: async (id) => {
-      const beforePets = petsRef.current
-      const beforeVaccines = vaccinesRef.current
-      apply(beforePets.filter((p) => p.id !== id), beforeVaccines.filter((v) => v.petId !== id))
-      const removedPinIds = new Set(beforeVaccines.filter((v) => v.petId === id).map((v) => v.id))
-      if (removedPinIds.size > 0) {
-        const nextUnviewed = unviewedPinsRef.current.filter((pinId) => !removedPinIds.has(pinId))
-        if (nextUnviewed.length !== unviewedPinsRef.current.length) applyUnviewedPins(nextUnviewed)
-      }
-      try { await api(`/pets/${id}`, 'DELETE') }
-      catch (e) { apply(beforePets, beforeVaccines); fail(e) }
+      const key = `removePet:${id}`
+      if (!begin(key)) return false
+      try {
+        const beforePets = petsRef.current
+        const beforeVaccines = vaccinesRef.current
+        apply(beforePets.filter((p) => p.id !== id), beforeVaccines.filter((v) => v.petId !== id))
+        const removedPinIds = new Set(beforeVaccines.filter((v) => v.petId === id).map((v) => v.id))
+        if (removedPinIds.size > 0) {
+          const nextUnviewed = unviewedPinsRef.current.filter((pinId) => !removedPinIds.has(pinId))
+          if (nextUnviewed.length !== unviewedPinsRef.current.length) applyUnviewedPins(nextUnviewed)
+        }
+        try {
+          await api(`/pets/${id}`, 'DELETE')
+          return true
+        } catch (e) {
+          apply(beforePets, beforeVaccines)
+          fail(e)
+          return false
+        }
+      } finally { end(key) }
     },
 
     addVaccine: async (v) => {
+      if (!begin('addVaccine')) return false
       try {
-        const created = await api<Vaccine>('/vaccines', 'POST', v)
-        apply(petsRef.current, [...vaccinesRef.current, created])
+        const requestId = stableRequestId(addVaccineRequestRef, JSON.stringify(v))
+        const created = await apiPostIdempotent<Vaccine>('/vaccines', v, requestId)
+        clearStableRequestId(addVaccineRequestRef)
+        apply(
+          petsRef.current,
+          [...vaccinesRef.current.filter((item) => item.id !== created.id), created],
+        )
         if (!unviewedPinsRef.current.includes(created.id)) {
           applyUnviewedPins([...unviewedPinsRef.current, created.id])
         }
         return true
       } catch (e) { fail(e); return false }
+      finally { end('addVaccine') }
     },
 
     updateVaccine: async (id, patch) => {
-      const before = vaccinesRef.current
-      apply(petsRef.current, before.map((v) => (v.id === id ? { ...v, ...patch } : v)))
+      const key = `updateVaccine:${id}`
+      if (!begin(key)) return false
       try {
-        const saved = await api<Vaccine>(`/vaccines/${id}`, 'PATCH', patch)
-        apply(petsRef.current, vaccinesRef.current.map((v) => (v.id === id ? saved : v)))
-        return true
-      } catch (e) {
-        apply(petsRef.current, before)
-        fail(e)
-        return false
-      }
+        const before = vaccinesRef.current
+        apply(petsRef.current, before.map((v) => (v.id === id ? { ...v, ...patch } : v)))
+        try {
+          const saved = await api<Vaccine>(`/vaccines/${id}`, 'PATCH', patch)
+          apply(petsRef.current, vaccinesRef.current.map((v) => (v.id === id ? saved : v)))
+          return true
+        } catch (e) {
+          apply(petsRef.current, before)
+          fail(e)
+          return false
+        }
+      } finally { end(key) }
     },
 
     removeVaccine: async (id) => {
-      const before = vaccinesRef.current
-      apply(petsRef.current, before.filter((v) => v.id !== id))
-      if (unviewedPinsRef.current.includes(id)) {
-        applyUnviewedPins(unviewedPinsRef.current.filter((pinId) => pinId !== id))
-      }
-      try { await api(`/vaccines/${id}`, 'DELETE') }
-      catch (e) { apply(petsRef.current, before); fail(e) }
+      const key = `removeVaccine:${id}`
+      if (!begin(key)) return false
+      try {
+        const before = vaccinesRef.current
+        apply(petsRef.current, before.filter((v) => v.id !== id))
+        if (unviewedPinsRef.current.includes(id)) {
+          applyUnviewedPins(unviewedPinsRef.current.filter((pinId) => pinId !== id))
+        }
+        try {
+          await api(`/vaccines/${id}`, 'DELETE')
+          return true
+        } catch (e) {
+          apply(petsRef.current, before)
+          fail(e)
+          return false
+        }
+      } finally { end(key) }
     },
 
     unviewedPinIds,

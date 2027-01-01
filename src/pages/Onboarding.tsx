@@ -1,11 +1,16 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, ArrowRight, Check, PawPrint, Sparkles } from 'lucide-react'
 import AccountTypeSelector from '../components/AccountTypeSelector'
 import Field from '../components/Field'
 import Logo from '../components/Logo'
 import PetForm from '../components/PetForm'
 import { useAuth } from '../context/AuthContext'
-import { api, errorText } from '../lib/api'
+import { apiPostIdempotent, errorText } from '../lib/api'
+import {
+  clearStableRequestId,
+  stableRequestId,
+  type PendingRequest,
+} from '../lib/mutationGuard'
 import { FARM_PET_TYPES } from '../data'
 import type { Pet, SignupRole } from '../types'
 
@@ -26,6 +31,9 @@ export default function Onboarding({ onStartTour }: { onStartTour: (role: Signup
   const [animalError, setAnimalError] = useState('')
   const [saving, setSaving] = useState(false)
   const [savingAnimal, setSavingAnimal] = useState(false)
+  const savingRef = useRef(false)
+  const savingAnimalRef = useRef(false)
+  const addAnimalRequestRef = useRef<PendingRequest | null>(null)
 
   useEffect(() => {
     const farmer = role === 'farmer'
@@ -43,7 +51,7 @@ export default function Onboarding({ onStartTour }: { onStartTour: (role: Signup
 
   const submitProfile = async (event: FormEvent) => {
     event.preventDefault()
-    if (saving) return
+    if (savingRef.current) return
     const next: Errors = {}
     if (name.trim().length < 2) next.name = 'Enter your full name.'
     if (!role) next.role = 'Choose Pet Owner or Farmer to continue.'
@@ -53,37 +61,48 @@ export default function Onboarding({ onStartTour }: { onStartTour: (role: Signup
     if (Object.keys(next).length) return
     if (!role) return
     setProfileError('')
+    savingRef.current = true
     setSaving(true)
-    const saved = await updateProfile({
-      name: name.trim(),
-      phone: phone.trim(),
-      city: city.trim(),
-      accountType: role,
-    })
-    setSaving(false)
-    if (!saved) {
-      setProfileError('Could not save your profile. Please try again.')
-      return
+    try {
+      const saved = await updateProfile({
+        name: name.trim(),
+        phone: phone.trim(),
+        city: city.trim(),
+        accountType: role,
+      })
+      if (!saved) {
+        setProfileError('Could not save your profile. Please try again.')
+        return
+      }
+      goTo(3)
+    } finally {
+      savingRef.current = false
+      setSaving(false)
     }
-    goTo(3)
   }
 
   const addFirstAnimal = async (data: Omit<Pet, 'id' | 'emergency'>) => {
-    if (!role || savingAnimal) return
+    if (!role || savingAnimalRef.current) return
     setAnimalError('')
+    savingAnimalRef.current = true
     setSavingAnimal(true)
+    const payload = { ...data, workspace: role }
     try {
-      await api<Pet>('/pets', 'POST', { ...data, workspace: role })
+      const requestId = stableRequestId(addAnimalRequestRef, JSON.stringify(payload))
+      await apiPostIdempotent<Pet>('/pets', payload, requestId)
+      clearStableRequestId(addAnimalRequestRef)
       setSavingAnimal(false)
       onStartTour(role)
     } catch (e) {
       setSavingAnimal(false)
       setAnimalError(errorText(e))
+    } finally {
+      savingAnimalRef.current = false
     }
   }
 
   const skipAnimal = () => {
-    if (!role || savingAnimal) return
+    if (!role || savingAnimalRef.current) return
     setAnimalError('')
     onStartTour(role)
   }

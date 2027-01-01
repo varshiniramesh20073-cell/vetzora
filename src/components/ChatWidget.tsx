@@ -28,6 +28,7 @@ export default function ChatWidget({ hidden = false }: { hidden?: boolean }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const nextId = useRef(1)
+  const loadingRef = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -71,6 +72,8 @@ export default function ChatWidget({ hidden = false }: { hidden?: boolean }) {
   }, [hidden])
 
   const request = async (history: ChatMessage[]) => {
+    if (loadingRef.current) return
+    loadingRef.current = true
     setLoading(true)
     setError('')
     try {
@@ -84,12 +87,13 @@ export default function ChatWidget({ hidden = false }: { hidden?: boolean }) {
     } catch (err) {
       setError(errorText(err))
     } finally {
+      loadingRef.current = false
       setLoading(false)
     }
   }
 
   const send = (raw?: string) => {
-    if (loading) return
+    if (loadingRef.current) return
     const text = (raw ?? input).trim()
     if (!text) return
     if (!user) {
@@ -112,7 +116,7 @@ export default function ChatWidget({ hidden = false }: { hidden?: boolean }) {
   }
 
   const retry = () => {
-    if (loading || messages.length === 0) return
+    if (loadingRef.current || messages.length === 0) return
     if (messages[messages.length - 1].role !== 'user') return
     void request(messages)
   }
@@ -281,6 +285,7 @@ export default function ChatWidget({ hidden = false }: { hidden?: boolean }) {
               aria-label="Message Vetzora Assistant"
               maxLength={MAX_MESSAGE_CHARS}
               autoComplete="off"
+              disabled={loading}
             />
             <button
               type="submit"

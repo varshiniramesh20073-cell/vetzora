@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FarmActivity, FarmActivityEntry, FarmAnimalType } from '../types'
-import { api } from '../lib/api'
+import { api, makeClientRequestId } from '../lib/api'
 import {
   findAnimalOption,
   newId,
@@ -47,20 +47,38 @@ export function useFarmActivities(userId: string) {
   const [activities, setActivities] = useState<FarmActivity[]>(() => readFarmActivities(userId) ?? [])
   const activitiesRef = useRef(activities)
   const syncTimer = useRef<number | undefined>(undefined)
+  const pendingSync = useRef<FarmActivity[] | null>(null)
+  const syncing = useRef(false)
   const hadLocal = useRef(readFarmActivities(userId) !== null)
+
+  // Sends the latest list one request at a time so an older response cannot overwrite a newer list.
+  const flushSync = useCallback(async () => {
+    if (syncing.current) return
+    syncing.current = true
+    try {
+      while (pendingSync.current !== null) {
+        const next = pendingSync.current
+        pendingSync.current = null
+        try {
+          await api('/activities', 'PUT', { activities: next }, { 'Idempotency-Key': makeClientRequestId() })
+        } catch {
+          // Keep the local copy; it will sync on the next change when online.
+        }
+      }
+    } finally {
+      syncing.current = false
+    }
+  }, [])
 
   const persist = useCallback((next: FarmActivity[], sync = true) => {
     activitiesRef.current = next
     setActivities(next)
     writeFarmActivities(userId, next)
     if (!sync) return
+    pendingSync.current = next
     window.clearTimeout(syncTimer.current)
-    syncTimer.current = window.setTimeout(() => {
-      void api('/activities', 'PUT', { activities: next }).catch(() => {
-        // Keep the local copy; it will sync on the next change when online.
-      })
-    }, 400)
-  }, [userId])
+    syncTimer.current = window.setTimeout(() => { void flushSync() }, 400)
+  }, [flushSync, userId])
 
   useEffect(() => {
     if (hadLocal.current) return

@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { Pet, Vaccine } from '../models.js'
 import { requireAuth } from '../authMiddleware.js'
 import { toClient } from '../serialize.js'
+import { isDuplicateKeyError, requestIdFrom } from '../idempotency.js'
 
 const r = Router()
 r.use(requireAuth)
@@ -27,18 +28,32 @@ const cleanEntry = (body) => {
 r.post('/', async (req, res) => {
   const { petId, name, dueDate, givenDate } = req.body ?? {}
   if (!name?.trim() || !dueDate) return res.status(400).json({ error: 'Enter the entry name and date.' })
+  const requestId = requestIdFrom(req)
+  if (requestId) {
+    const existing = await Vaccine.findOne({ ownerId: req.userId, clientRequestId: requestId })
+    if (existing) return res.json(existing)
+  }
   if (!(await Pet.exists({ _id: petId, ownerId: req.userId }))) return res.status(404).json({ error: 'Pet not found.' })
   const entry = cleanEntry(req.body ?? {})
-  res.json(await Vaccine.create({
-    ownerId: req.userId,
-    petId,
-    name: name.trim(),
-    dueDate,
-    givenDate: givenDate || undefined,
-    emoji: entry.emoji || undefined,
-    reminder: entry.reminder ?? true,
-    reminderTime: entry.reminderTime || undefined,
-  }))
+  try {
+    res.json(await Vaccine.create({
+      ownerId: req.userId,
+      petId,
+      name: name.trim(),
+      dueDate,
+      givenDate: givenDate || undefined,
+      emoji: entry.emoji || undefined,
+      reminder: entry.reminder ?? true,
+      reminderTime: entry.reminderTime || undefined,
+      ...(requestId ? { clientRequestId: requestId } : {}),
+    }))
+  } catch (err) {
+    if (isDuplicateKeyError(err) && requestId) {
+      const existing = await Vaccine.findOne({ ownerId: req.userId, clientRequestId: requestId })
+      if (existing) return res.json(existing)
+    }
+    throw err
+  }
 })
 
 r.patch('/:id', async (req, res) => {

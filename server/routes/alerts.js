@@ -1,7 +1,9 @@
 import { Router } from 'express'
+import mongoose from 'mongoose'
 import { Alert, Notification, User } from '../models.js'
 import { requireAuth } from '../authMiddleware.js'
 import { canManageContent } from '../contentOwnership.js'
+import { requestIdFrom } from '../idempotency.js'
 
 const r = Router()
 r.use(requireAuth)
@@ -32,14 +34,13 @@ r.get('/', async (_req, res) => {
 r.post('/', async (req, res) => {
   const { petType, breed, count, city } = req.body ?? {}
   if (!city?.trim()) return res.status(400).json({ error: 'Enter the city.' })
-  const rawKey = req.get('Idempotency-Key') ?? req.body?.clientRequestId
-  const clientRequestId = typeof rawKey === 'string' ? rawKey.trim().slice(0, 100) : ''
+  const clientRequestId = requestIdFrom(req)
   const user = await User.findById(req.userId)
   if (!user) return res.status(401).json({ error: 'Please log in again.' })
 
   // Retries and rapid double-clicks reuse the same key and receive the original alert.
   if (clientRequestId) {
-    const existing = await Alert.findOne({ clientRequestId })
+    const existing = await Alert.findOne({ authorId: user.id, clientRequestId })
     if (existing) return res.json(serializeAlert(existing))
   }
 
@@ -54,7 +55,7 @@ r.post('/', async (req, res) => {
   } catch (err) {
     // Two identical requests raced: the unique index kept one row; return that row.
     if (err?.code === 11000 && clientRequestId) {
-      const existing = await Alert.findOne({ clientRequestId })
+      const existing = await Alert.findOne({ authorId: user.id, clientRequestId })
       if (existing) return res.json(serializeAlert(existing))
     }
     throw err
@@ -122,7 +123,9 @@ r.delete('/:id', deleteAlert)
 r.post('/:id/comments', async (req, res) => {
   const text = (req.body?.text ?? '').trim().slice(0, 300)
   if (!text) return res.status(400).json({ error: 'Write a comment first.' })
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'Alert not found.' })
   const parentId = typeof req.body?.parentId === 'string' ? req.body.parentId.trim() : ''
+  const requestId = requestIdFrom(req)
   const [user, alert] = await Promise.all([User.findById(req.userId), Alert.findById(req.params.id)])
   if (!user) return res.status(401).json({ error: 'Please log in again.' })
   if (!alert) return res.status(404).json({ error: 'Alert not found.' })
@@ -130,32 +133,70 @@ r.post('/:id/comments', async (req, res) => {
   // Replies are kept one level deep under the top-level comment, like Instagram threads.
   let storedParentId = null
   let replyToAuthor = ''
+  let parentObjectId = null
   if (parentId) {
     const parent = alert.comments.find((c) => String(c._id) === parentId)
     if (!parent) return res.status(400).json({ error: 'The comment you are replying to no longer exists.' })
     storedParentId = parent.parentId ? String(parent.parentId) : String(parent._id)
     replyToAuthor = parent.author ?? ''
+    parentObjectId = parent._id
   }
 
-  alert.comments.push({ author: user.name, text, parentId: storedParentId, replyToAuthor })
-  await alert.save()
-  const created = alert.comments[alert.comments.length - 1]
-  const rootCommentId = storedParentId ?? created.id
+  // Fast path for a retry after the first request already saved this comment/reply.
+  if (requestId && alert.comments.some((c) => c.clientRequestId === requestId)) {
+    return res.json(serializeAlert(alert))
+  }
+
+  const commentId = new mongoose.Types.ObjectId()
+  const filter = { _id: alert._id }
+  // Atomic check + push: concurrent retries with the same key insert at most one comment.
+  if (requestId) filter['comments.clientRequestId'] = { $ne: requestId }
+  if (parentObjectId) filter['comments._id'] = parentObjectId
+  const updated = await Alert.findOneAndUpdate(
+    filter,
+    {
+      $push: {
+        comments: {
+          _id: commentId,
+          author: user.name,
+          text,
+          parentId: storedParentId,
+          replyToAuthor,
+          clientRequestId: requestId,
+          createdAt: new Date(),
+        },
+      },
+    },
+    { new: true },
+  )
+  if (!updated) {
+    const fresh = await Alert.findById(alert._id)
+    if (!fresh) return res.status(404).json({ error: 'Alert not found.' })
+    if (requestId && fresh.comments.some((c) => c.clientRequestId === requestId)) {
+      return res.json(serializeAlert(fresh))
+    }
+    if (parentId && !fresh.comments.some((c) => String(c._id) === parentId)) {
+      return res.status(400).json({ error: 'The comment you are replying to no longer exists.' })
+    }
+    return res.status(409).json({ error: 'Could not add the comment. Please try again.' })
+  }
+
+  const rootCommentId = storedParentId ?? String(commentId)
+  const isReply = Boolean(storedParentId)
 
   // Tell the alert owner somebody else commented or replied (never for their own comment).
-  if (alert.authorId && String(alert.authorId) !== String(user._id)) {
-    const isReply = Boolean(storedParentId)
+  if (updated.authorId && String(updated.authorId) !== String(user._id)) {
     try {
       await Notification.create({
-        userId: alert.authorId,
+        userId: updated.authorId,
         kind: 'alert_comment',
         title: isReply
           ? `${user.name} replied on your newborn alert`
           : `${user.name} commented on your newborn alert`,
         message: text.length > 140 ? `${text.slice(0, 137)}…` : text,
-        alertId: String(alert._id),
+        alertId: String(updated._id),
         commentId: String(rootCommentId),
-        replyId: isReply ? String(created.id) : '',
+        replyId: isReply ? String(commentId) : '',
         actorName: user.name,
       })
     } catch (err) {
@@ -164,7 +205,7 @@ r.post('/:id/comments', async (req, res) => {
     }
   }
 
-  res.json(serializeAlert(alert))
+  res.json(serializeAlert(updated))
 })
 
 export default r

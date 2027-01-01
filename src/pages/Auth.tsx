@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Eye, EyeOff, Lock, Mail, PawPrint, ShieldCheck, Syringe, Cloud } from 'lucide-react'
 import CollarTag from '../components/CollarTag'
 import Field from '../components/Field'
@@ -29,6 +29,8 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
   const [show, setShow] = useState(false)
   const [busy, setBusy] = useState(false)
   const [googleBusy, setGoogleBusy] = useState(false)
+  const busyRef = useRef(false)
+  const googleBusyRef = useRef(false)
   const [forgotOpen, setForgotOpen] = useState(false)
   const [accepted, setAccepted] = useState(false)
 
@@ -59,6 +61,7 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
   }
 
   const switchMode = (m: Mode) => {
+    if (busyRef.current || googleBusyRef.current) return
     setMode(m)
     if (m !== 'signup') setAccepted(false)
     setErrors({})
@@ -80,21 +83,27 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
 
   const submit = async (ev: FormEvent) => {
     ev.preventDefault()
+    if (busyRef.current || googleBusyRef.current) return
     const e = validate()
     setErrors(e)
     if (Object.keys(e).length) return
+    busyRef.current = true
     setBusy(true)
     setGoogleNotFound(false)
-    const err =
-      mode === 'login'
-        ? await login(form.email, form.password)
-        : await signup({ email: form.email, password: form.password })
-    setBusy(false)
-    if (err) setFormError(err)
+    try {
+      const err =
+        mode === 'login'
+          ? await login(form.email, form.password)
+          : await signup({ email: form.email, password: form.password })
+      if (err) setFormError(err)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
   }
 
   const continueWithGoogle = async () => {
-    if (busy || googleBusy) return
+    if (busyRef.current || googleBusyRef.current) return
     if (mode === 'signup') {
       const e: Errors = {}
       if (!accepted) e.terms = 'Please agree to the Terms and Conditions and Privacy Policy.'
@@ -107,14 +116,19 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
     }
     setFormError('')
     setGoogleNotFound(false)
+    googleBusyRef.current = true
     setGoogleBusy(true)
-    // Login only accepts an existing account; the sign-up tab allows creating one.
-    // Name, role, phone and city are collected later in onboarding.
-    const err = await loginWithGoogle(undefined, { signUp: mode === 'signup' })
-    setGoogleBusy(false)
-    if (err) {
-      setGoogleNotFound(err === GOOGLE_NOT_FOUND_MESSAGE)
-      setFormError(err)
+    try {
+      // Login only accepts an existing account; the sign-up tab allows creating one.
+      // Name, role, phone and city are collected later in onboarding.
+      const err = await loginWithGoogle(undefined, { signUp: mode === 'signup' })
+      if (err) {
+        setGoogleNotFound(err === GOOGLE_NOT_FOUND_MESSAGE)
+        setFormError(err)
+      }
+    } finally {
+      googleBusyRef.current = false
+      setGoogleBusy(false)
     }
   }
 
@@ -190,7 +204,8 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
                 role="tab"
                 aria-selected={mode === m}
                 onClick={() => switchMode(m)}
-                className={`rounded-lg py-2 text-sm font-semibold transition ${mode === m ? 'bg-white text-ink-900 shadow' : 'text-ink-500 hover:text-ink-800'}`}
+                disabled={busy || googleBusy}
+                className={`rounded-lg py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${mode === m ? 'bg-white text-ink-900 shadow' : 'text-ink-500 hover:text-ink-800'}`}
               >
                 {m === 'login' ? 'Log in' : 'Sign up'}
               </button>
@@ -200,13 +215,13 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
           <form onSubmit={submit} className="mt-6 grid gap-4" noValidate>
             <Field label="Email" error={errors.email}>
               <div className="relative"><Mail className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-300" />
-                <input type="email" className="input pl-10" value={form.email} onChange={(e) => set('email', e.target.value)} placeholder="you@example.com" autoComplete="email" />
+                <input type="email" className="input pl-10" value={form.email} onChange={(e) => set('email', e.target.value)} placeholder="you@example.com" autoComplete="email" disabled={busy || googleBusy} />
               </div>
             </Field>
 
             <Field label="Password" error={errors.password}>
               <div className="relative"><Lock className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-300" />
-                <input type={show ? 'text' : 'password'} className="input px-10" value={form.password} onChange={(e) => set('password', e.target.value)} placeholder={mode === 'login' ? 'Enter your password' : 'At least 8 characters'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} />
+                <input type={show ? 'text' : 'password'} className="input px-10" value={form.password} onChange={(e) => set('password', e.target.value)} placeholder={mode === 'login' ? 'Enter your password' : 'At least 8 characters'} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} disabled={busy || googleBusy} />
                 {eye}
               </div>
             </Field>
@@ -216,7 +231,7 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
             {mode === 'signup' && (
               <div className="animate-fade-up">
                 <Field label="Confirm password" error={errors.confirm}>
-                  <input type={show ? 'text' : 'password'} className="input" value={form.confirm} onChange={(e) => set('confirm', e.target.value)} placeholder="Repeat your password" autoComplete="new-password" />
+                  <input type={show ? 'text' : 'password'} className="input" value={form.confirm} onChange={(e) => set('confirm', e.target.value)} placeholder="Repeat your password" autoComplete="new-password" disabled={busy || googleBusy} />
                 </Field>
               </div>
             )}
@@ -228,7 +243,8 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
                   <button
                     type="button"
                     onClick={() => switchMode('signup')}
-                    className="mt-2 inline-flex items-center rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-red-700"
+                    disabled={busy || googleBusy}
+                    className="mt-2 inline-flex items-center rounded-lg bg-red-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-red-700 disabled:opacity-60"
                   >
                     Go to Sign up
                   </button>
@@ -312,7 +328,12 @@ export default function Auth({ initialMode = 'login' }: { initialMode?: Mode }) 
 
           <p className="mt-6 text-center text-sm text-ink-500">
             {mode === 'login' ? 'New to Vetzora?' : 'Already have an account?'}{' '}
-            <button onClick={() => switchMode(mode === 'login' ? 'signup' : 'login')} className="font-semibold text-brand-600 hover:underline">
+            <button
+              type="button"
+              onClick={() => switchMode(mode === 'login' ? 'signup' : 'login')}
+              disabled={busy || googleBusy}
+              className="font-semibold text-brand-600 hover:underline disabled:cursor-not-allowed disabled:opacity-50"
+            >
               {mode === 'login' ? 'Create an account' : 'Log in'}
             </button>
           </p>

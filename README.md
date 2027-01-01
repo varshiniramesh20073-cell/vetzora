@@ -83,11 +83,13 @@ The website uses Firebase Authentication for **Sign in with Google** and **Email
 | Collection | Contents |
 | --- | --- |
 | `users` | Name, email, phone, city, avatar, saved litter-alert reminders, bcrypt password hash, linked `firebaseUid`, `onboardingCompleted` |
-| `pets` | Owner, pet details, emergency tag info, lost flag, random `publicId` for the QR link |
-| `vaccines` | Vaccine name, due date, given date, linked to a pet |
-| `posts` | Community posts, tag, likes (`likedBy`), embedded comments |
+| `pets` | Owner, pet details, emergency tag info, lost flag, random `publicId` for the QR link, optional idempotency key |
+| `vaccines` | Vaccine name, due date, given date, linked to a pet, optional idempotency key |
+| `posts` | Community posts, tag, likes (`likedBy`), embedded comments (with per-comment idempotency keys), optional post idempotency key |
 | `alerts` | Newborn litter announcements, with embedded comments/replies (author, text, timestamp, parent comment, mentioned author) and an idempotency key so retries never duplicate an alert |
 | `notifications` | In-app notifications for newborn alert comments/replies, read state and target alert/comment ids |
+
+Products created from Admin > Store also store an optional `clientRequestId` so retried product submissions return the existing product.
 
 The shopping cart still lives only in the browser.
 
@@ -100,16 +102,25 @@ The shopping cart still lives only in the browser.
 - `PATCH /api/auth/profile`, `POST /api/auth/change-password`, `DELETE /api/auth/account`
 
 New accounts receive a "Welcome to Vetzora!" email after signup; a failed email never blocks the Add Pet page. Password changes and resets rotate the user's token version so old login tokens are rejected.
-- `GET/POST /api/pets`, `PATCH/DELETE /api/pets/:id`
-- `GET/POST /api/vaccines`, `PATCH/DELETE /api/vaccines/:id`
-- `GET/POST /api/posts`, `PATCH/PUT/DELETE /api/posts/:id` (author or admin/owner only), `POST /api/posts/:id/like`, `POST /api/posts/:id/comments`
-- `GET/POST /api/alerts` (deduplicated with `Idempotency-Key` / `clientRequestId`), `PATCH/PUT/DELETE /api/alerts/:id` (author or admin/owner only; delete cascades notifications), `POST /api/alerts/:id/comments` (top-level comments and replies via `parentId`)
+- `GET/POST /api/pets` (idempotent create via `Idempotency-Key` / `clientRequestId`), `PATCH/DELETE /api/pets/:id`
+- `GET/POST /api/vaccines` (idempotent create via `Idempotency-Key` / `clientRequestId`), `PATCH/DELETE /api/vaccines/:id`
+- `GET/POST /api/posts` (idempotent create via `Idempotency-Key` / `clientRequestId`), `PATCH/PUT/DELETE /api/posts/:id` (author or admin/owner only), `POST /api/posts/:id/like` (accepts explicit `{ liked }` so retries never toggle twice), `POST /api/posts/:id/comments` (atomic dedup via request id)
+- `GET/POST /api/alerts` (deduplicated with `Idempotency-Key` / `clientRequestId`), `PATCH/PUT/DELETE /api/alerts/:id` (author or admin/owner only; delete cascades notifications), `POST /api/alerts/:id/comments` (top-level comments and replies via `parentId`, atomic dedup via request id)
+- `GET/PUT /api/activities` (whole-list replacement, naturally idempotent)
 - `GET /api/notifications`, `POST /api/notifications/:id/read`, `POST /api/notifications/read-all`, `DELETE /api/notifications/:id`
 - `GET /api/public/pet/:publicId` (no login; safe fields only)
 - `GET /api/health`
 - `POST /api/ai/analyze-video`, `POST /api/ai/chat` (login required)
 
 Logins return a 30-day JWT which the browser keeps in `localStorage` under `vetzora:token` and sends as `Authorization: Bearer <token>`. Account deletion removes the user's pets, vaccines and user record.
+
+## Duplicate-submission protection
+
+- **Client guards:** every mutating form/button uses `src/lib/mutationGuard.ts` (`useSubmitGuard`, `useKeyedSubmitGuard`). Each guard takes a synchronous `useRef` lock before the first `await`, keeps `busy` true through `finally`, and the UI disables inputs/buttons and shows a spinner/label while it runs. This blocks double-clicks, Enter-key repeats and overlapping row actions.
+- **Request ids:** record-creating POSTs go through `apiPostIdempotent()` in `src/lib/api.ts`. It sends a `clientRequestId` in the JSON body **and** an `Idempotency-Key` header. Retries of the same payload reuse the same id (`stableRequestId`); a new id is generated after success or when the payload changes.
+- **Server dedup:** `server/idempotency.js` reads the key from the header or body. `Post`, `Alert`, `Pet`, `Vaccine` and `Product` have a unique sparse `clientRequestId` index and return the existing record on a duplicate key (`E11000`). Comment pushes on posts and alerts check the embedded `clientRequestId` atomically in `findOneAndUpdate`, and notifications are created only when the comment was actually inserted. Post likes accept explicit `{ liked: boolean }` and use `$addToSet`/`$pull`, so a retried request cannot toggle the like twice. Password reset claims the single-use OTP atomically, and signup/admin user creation rely on the unique email index (`E11000` → `409`).
+- **Naturally idempotent routes:** login/logout, OTP verify, profile PATCH, notification read/read-all, deletes, and the full-list `PUT /api/activities` can safely be retried. Password reset/change (`POST /api/auth/reset-password`, `POST /api/auth/change-password`) and `POST /api/auth/forgot-password` are protected by client locks, single-use OTP/cooldown rules and token rotation; they do not store a replay response, so a network retry after a lost success response is rejected or starts a new OTP rather than duplicating data.
+- **Local testing mode:** `src/lib/testingMode.ts` mirrors the same request-id maps for pets, vaccines, posts, post comments, alerts and alert comments.
 
 ## Collar QR
 
@@ -147,13 +158,15 @@ server/
   seed.js                   starter posts and alerts for an empty database
   middleware.js             JWT sign/verify (requireAuth)
   firebase.js               verifies Firebase ID tokens with the project ID
+  idempotency.js            reads Idempotency-Key / clientRequestId and detects duplicate-key errors
   gemini.js                 Gemini calls, video analysis schema + prompts, chat prompt
   email.js                  reusable Gmail SMTP sendEmail utility (Nodemailer)
   scripts/testEmail.js      quick SMTP test script (`npm run test:email`)
   routes/                   auth, pets, vaccines, posts, alerts, public, ai
   loadEnv.js                always reads server/.env
 src/
-  lib/api.ts                fetch helpers (Bearer token, JSON + multipart)
+  lib/api.ts                fetch helpers (Bearer token, JSON + multipart, idempotent POST)
+  lib/mutationGuard.ts      shared submit locks, keyed row guards and stable request ids
   lib/firebase.ts           env-driven Firebase config + lazy Auth instance (Google / Email+Password)
   lib/publicPets.ts         public QR pet lookup
   context/                  Auth, Pet (pets + vaccines), Cart, Toast

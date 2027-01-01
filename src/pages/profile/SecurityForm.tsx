@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react'
-import { Eye, EyeOff, KeyRound, Trash2 } from 'lucide-react'
+import { Eye, EyeOff, KeyRound, Loader2, Trash2 } from 'lucide-react'
 import Field from '../../components/Field'
 import Modal from '../../components/Modal'
 import PasswordChecklist from '../../components/PasswordChecklist'
@@ -7,6 +7,7 @@ import ForgotPasswordFlow from '../../components/ForgotPasswordFlow'
 import { useAuth } from '../../context/AuthContext'
 import { useToast } from '../../context/ToastContext'
 import { isStrongPassword, PASSWORD_RULES_ERROR } from '../../lib/password'
+import { useSubmitGuard } from '../../lib/mutationGuard'
 
 export default function SecurityForm() {
   const { changePassword, deleteAccount, user } = useAuth()
@@ -16,16 +17,21 @@ export default function SecurityForm() {
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [forgotOpen, setForgotOpen] = useState(false)
   const [visible, setVisible] = useState({ current: false, next: false, confirm: false })
+  const passwordGuard = useSubmitGuard()
+  const deleteGuard = useSubmitGuard()
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (passwordGuard.busy) return
     if (!isStrongPassword(form.next)) return setError(PASSWORD_RULES_ERROR)
     if (form.next !== form.confirm) return setError('New passwords do not match.')
-    const err = await changePassword(form.current, form.next)
-    if (err) return setError(err)
-    setForm({ current: '', next: '', confirm: '' })
-    setError('')
-    toast('Password updated')
+    void passwordGuard.run(async () => {
+      const err = await changePassword(form.current, form.next)
+      if (err) return setError(err)
+      setForm({ current: '', next: '', confirm: '' })
+      setError('')
+      toast('Password updated')
+    })
   }
 
   const set = (k: keyof typeof form, v: string) => { setForm({ ...form, [k]: v }); setError('') }
@@ -37,6 +43,7 @@ export default function SecurityForm() {
         type={visible[k] ? 'text' : 'password'}
         className="input pr-10"
         value={form[k]}
+        disabled={passwordGuard.busy}
         onChange={(e) => set(k, e.target.value)}
         autoComplete={autoComplete}
         placeholder={placeholder}
@@ -44,7 +51,8 @@ export default function SecurityForm() {
       <button
         type="button"
         onClick={() => toggleVisible(k)}
-        className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-ink-500 transition hover:text-ink-900"
+        disabled={passwordGuard.busy}
+        className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-ink-500 transition hover:text-ink-900 disabled:opacity-50"
         aria-label={visible[k] ? `Hide ${k === 'confirm' ? 'confirm new password' : k === 'next' ? 'new password' : 'current password'}` : `Show ${k === 'confirm' ? 'confirm new password' : k === 'next' ? 'new password' : 'current password'}`}
         aria-pressed={visible[k]}
       >
@@ -65,10 +73,12 @@ export default function SecurityForm() {
         <PasswordChecklist value={form.next} />
         {error && <p className="rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700" role="alert">{error}</p>}
         <div className="flex flex-col-reverse items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-end sm:gap-4">
-          <button type="button" onClick={() => setForgotOpen(true)} className="text-sm font-semibold text-brand-600 hover:underline">
+          <button type="button" onClick={() => setForgotOpen(true)} disabled={passwordGuard.busy} className="text-sm font-semibold text-brand-600 hover:underline disabled:opacity-50">
             Forgot Password?
           </button>
-          <button className="btn-dark w-full sm:w-auto"><KeyRound className="h-4 w-4" /> Update password</button>
+          <button className="btn-dark w-full sm:w-auto" disabled={passwordGuard.busy}>
+            {passwordGuard.busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />} {passwordGuard.busy ? 'Updating…' : 'Update password'}
+          </button>
         </div>
       </form>
 
@@ -78,11 +88,21 @@ export default function SecurityForm() {
         <button className="btn-danger mt-4 w-full sm:w-auto" onClick={() => setConfirmDelete(true)}><Trash2 className="h-4 w-4" /> Delete my account</button>
       </section>
 
-      <Modal open={confirmDelete} onClose={() => setConfirmDelete(false)} title="Delete your account?">
+      <Modal open={confirmDelete} onClose={() => { if (!deleteGuard.busy) setConfirmDelete(false) }} title="Delete your account?">
         <p className="text-sm text-ink-700">All your data will be removed. This cannot be undone.</p>
         <div className="mt-6 flex justify-end gap-3">
-          <button className="btn-ghost" onClick={() => setConfirmDelete(false)}>Cancel</button>
-          <button className="btn bg-red-600 text-white hover:bg-red-700" onClick={deleteAccount}>Delete account</button>
+          <button className="btn-ghost" onClick={() => setConfirmDelete(false)} disabled={deleteGuard.busy}>Cancel</button>
+          <button
+            className="btn bg-red-600 text-white hover:bg-red-700"
+            disabled={deleteGuard.busy}
+            onClick={() => {
+              void deleteGuard.run(async () => {
+                if (await deleteAccount()) setConfirmDelete(false)
+              })
+            }}
+          >
+            {deleteGuard.busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Deleting…</> : 'Delete account'}
+          </button>
         </div>
       </Modal>
 

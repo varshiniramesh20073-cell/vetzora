@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import Field from '../components/Field'
 import { useAuth } from '../context/AuthContext'
 
@@ -9,13 +9,20 @@ export default function TempPassword() {
   const [next, setNext] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (busyRef.current) return
     if (next.length < 8) return setError('Use at least 8 characters.')
+    busyRef.current = true
     setBusy(true)
-    setError((await changePassword(current, next)) ?? '')
-    setBusy(false)
+    try {
+      setError((await changePassword(current, next)) ?? '')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
   }
 
   return (
@@ -23,13 +30,13 @@ export default function TempPassword() {
       <form onSubmit={submit} className="card w-full max-w-sm space-y-4 p-6">
         <h1 className="text-xl font-extrabold">Set your own password</h1>
         <Field label="Temporary password">
-          <input className="input" type="password" value={current} onChange={(e) => setCurrent(e.target.value)} required />
+          <input className="input" type="password" value={current} disabled={busy} onChange={(e) => setCurrent(e.target.value)} required />
         </Field>
         <Field label="New password" error={error}>
-          <input className="input" type="password" value={next} onChange={(e) => setNext(e.target.value)} required />
+          <input className="input" type="password" value={next} disabled={busy} onChange={(e) => setNext(e.target.value)} required />
         </Field>
         <button className="btn-primary w-full" disabled={busy}>{busy ? 'Saving...' : 'Save password'}</button>
-        <button type="button" className="btn-ghost w-full" onClick={logout}>Log out</button>
+        <button type="button" className="btn-ghost w-full" onClick={logout} disabled={busy}>Log out</button>
       </form>
     </div>
   )

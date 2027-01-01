@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, Eye, EyeOff, Lock, Mail, ShieldCheck } from 'lucide-react'
 import Field from './Field'
 import PasswordChecklist from './PasswordChecklist'
@@ -27,6 +27,7 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const [resendWait, setResendWait] = useState(0)
   const [show, setShow] = useState(false)
 
@@ -38,65 +39,83 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
 
   const submitEmail = async (ev: FormEvent) => {
     ev.preventDefault()
+    if (busyRef.current) return
     const clean = email.trim()
     if (!/^\S+@\S+\.\S+$/.test(clean)) {
       setError('Enter a valid email address.')
       return
     }
+    busyRef.current = true
     setBusy(true)
     setError('')
     setNotice('')
-    const err = await requestPasswordReset(clean)
-    setBusy(false)
-    if (err) {
-      setError(err)
-      return
+    try {
+      const err = await requestPasswordReset(clean)
+      if (err) {
+        setError(err)
+        return
+      }
+      setEmail(clean)
+      setOtp('')
+      setStep('otp')
+      setNotice('We sent a 6-digit OTP to your email.')
+      setResendWait(60)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
     }
-    setEmail(clean)
-    setOtp('')
-    setStep('otp')
-    setNotice('We sent a 6-digit OTP to your email.')
-    setResendWait(60)
   }
 
   const resendOtp = async () => {
-    if (busy || resendWait > 0) return
+    if (busyRef.current || resendWait > 0) return
+    busyRef.current = true
     setBusy(true)
     setError('')
     setNotice('')
-    const err = await requestPasswordReset(email)
-    setBusy(false)
-    if (err) {
-      setError(err)
-      const wait = err.match(/wait (\d+) second/i)
-      if (wait) setResendWait(Number(wait[1]))
-      return
+    try {
+      const err = await requestPasswordReset(email)
+      if (err) {
+        setError(err)
+        const wait = err.match(/wait (\d+) second/i)
+        if (wait) setResendWait(Number(wait[1]))
+        return
+      }
+      setOtp('')
+      setNotice('A fresh OTP was sent to your email.')
+      setResendWait(60)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
     }
-    setOtp('')
-    setNotice('A fresh OTP was sent to your email.')
-    setResendWait(60)
   }
 
   const submitOtp = async (ev: FormEvent) => {
     ev.preventDefault()
+    if (busyRef.current) return
     if (!/^\d{6}$/.test(otp)) {
       setError('Enter the 6-digit OTP sent to your email.')
       return
     }
+    busyRef.current = true
     setBusy(true)
     setError('')
-    const err = await verifyResetOtp(email, otp)
-    setBusy(false)
-    if (err) {
-      setError(err)
-      return
+    try {
+      const err = await verifyResetOtp(email, otp)
+      if (err) {
+        setError(err)
+        return
+      }
+      setNotice('')
+      setStep('password')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
     }
-    setNotice('')
-    setStep('password')
   }
 
   const submitPassword = async (ev: FormEvent) => {
     ev.preventDefault()
+    if (busyRef.current) return
     if (!isStrongPassword(pass)) {
       setError(PASSWORD_RULES_ERROR)
       return
@@ -105,15 +124,20 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
       setError('New passwords do not match.')
       return
     }
+    busyRef.current = true
     setBusy(true)
     setError('')
-    const err = await resetPassword(email, otp, pass)
-    setBusy(false)
-    if (err) setError(err)
+    try {
+      const err = await resetPassword(email, otp, pass)
+      if (err) setError(err)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
   }
 
   const backToEmail = () => {
-    if (busy) return
+    if (busyRef.current) return
     setStep('email')
     setOtp('')
     setPass('')
@@ -126,7 +150,8 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
     <button
       type="button"
       onClick={() => setShow((s) => !s)}
-      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-ink-500 hover:text-ink-900"
+      disabled={busy}
+      className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-ink-500 hover:text-ink-900 disabled:opacity-50"
       aria-label={show ? 'Hide password' : 'Show password'}
     >
       {show ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
@@ -166,6 +191,7 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
                 placeholder="you@example.com"
                 autoComplete="email"
                 autoFocus
+                disabled={busy}
               />
             </div>
           </Field>
@@ -189,6 +215,7 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
                 onChange={(e) => { setOtp(e.target.value.replace(/\D/g, '').slice(0, 6)); setError('') }}
                 placeholder="000000"
                 autoFocus
+                disabled={busy}
               />
             </div>
           </Field>
@@ -198,7 +225,7 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
           </button>
           <button
             type="button"
-            onClick={resendOtp}
+            onClick={() => void resendOtp()}
             disabled={busy || resendWait > 0}
             className="justify-self-center text-sm font-semibold text-brand-600 hover:underline disabled:cursor-not-allowed disabled:text-ink-300 disabled:no-underline"
           >
@@ -219,6 +246,7 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
                 placeholder="At least 8 characters"
                 autoComplete="new-password"
                 autoFocus
+                disabled={busy}
               />
               {eye}
             </div>
@@ -232,6 +260,7 @@ export default function ForgotPasswordFlow({ initialEmail = '', onBack, backLabe
               onChange={(e) => { setConfirm(e.target.value); setError('') }}
               placeholder="Repeat your new password"
               autoComplete="new-password"
+              disabled={busy}
             />
           </Field>
           {error && <p className="animate-fade-in rounded-xl bg-red-50 px-4 py-3 text-sm font-medium text-red-700" role="alert">{error}</p>}

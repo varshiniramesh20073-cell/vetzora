@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { CalendarPlus, Check, Clock, Stethoscope } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { CalendarPlus, Check, Clock, Loader2, Stethoscope } from 'lucide-react'
 import type { Pet, Vaccine, VaccineRule } from '../types'
 import { breedTip, hasSchedule, suggestVaccines, type Suggestion } from '../lib/schedule'
 import { formatDate, petAge } from '../lib/utils'
@@ -13,14 +13,21 @@ interface Props {
 
 export default function VaccineSuggestions({ pet, records, rules, onAdd }: Props) {
   const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
   const list = suggestVaccines(pet, records, rules)
   const addable = list.filter((s) => !s.tracked && !s.optional)
   const tip = breedTip(pet.breed)
 
   const add = async (items: Suggestion[]) => {
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
-    for (const s of items) await onAdd(s)
-    setBusy(false)
+    try {
+      for (const s of items) await onAdd(s)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
   }
 
   return (
@@ -31,8 +38,8 @@ export default function VaccineSuggestions({ pet, records, rules, onAdd }: Props
           <p className="text-sm text-ink-500">{pet.type} · {pet.breed || 'Breed not set'} · {petAge(pet.birthDate)}</p>
         </div>
         {addable.length > 1 && (
-          <button type="button" className="btn-primary px-3 py-2" disabled={busy} onClick={() => add(addable)}>
-            <CalendarPlus className="h-4 w-4" /> Add all
+          <button type="button" className="btn-primary px-3 py-2" disabled={busy} onClick={() => void add(addable)}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarPlus className="h-4 w-4" />} {busy ? 'Adding…' : 'Add all'}
           </button>
         )}
       </div>
@@ -54,8 +61,8 @@ export default function VaccineSuggestions({ pet, records, rules, onAdd }: Props
                 {s.tracked ? (
                   <span className="chip bg-amber-100 text-amber-700"><Clock className="h-3.5 w-3.5" /> Pending</span>
                 ) : (
-                  <button type="button" className="btn-ghost px-3 py-2" disabled={busy} onClick={() => add([s])}>
-                    <CalendarPlus className="h-4 w-4" /> Add
+                  <button type="button" className="btn-ghost px-3 py-2" disabled={busy} onClick={() => void add([s])}>
+                    {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <CalendarPlus className="h-4 w-4" />} Add
                   </button>
                 )}
               </li>

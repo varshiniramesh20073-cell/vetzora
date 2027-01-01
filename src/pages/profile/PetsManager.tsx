@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ChevronDown, Folder, FolderOpen, PawPrint, Pencil, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, Folder, FolderOpen, Loader2, PawPrint, Pencil, Plus, Trash2 } from 'lucide-react'
 import EmptyState from '../../components/EmptyState'
 import Modal from '../../components/Modal'
 import PetAvatar from '../../components/PetAvatar'
@@ -10,6 +10,7 @@ import type { Pet, PetType } from '../../types'
 import { FARM_PET_TYPES } from '../../data'
 import { speciesEmoji } from '../../lib/petSpecies'
 import { petAge } from '../../lib/utils'
+import { useSubmitGuard } from '../../lib/mutationGuard'
 
 const FARM_FOLDER_LABELS: Record<PetType, string> = {
   Dog: 'Dogs',
@@ -34,6 +35,7 @@ export default function PetsManager({ variant = 'pet' }: { variant?: 'pet' | 'fa
   const toast = useToast()
   const [editing, setEditing] = useState<Pet | 'new' | null>(null)
   const [deleting, setDeleting] = useState<Pet | null>(null)
+  const deleteGuard = useSubmitGuard()
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({})
   const farm = variant === 'farm'
   const types = farm ? FARM_PET_TYPES : undefined
@@ -173,11 +175,26 @@ export default function PetsManager({ variant = 'pet' }: { variant?: 'pet' | 'fa
         )}
       </Modal>
 
-      <Modal open={deleting !== null} onClose={() => setDeleting(null)} title={`Delete this ${itemLabel}?`}>
+      <Modal open={deleting !== null} onClose={() => { if (!deleteGuard.busy) setDeleting(null) }} title={`Delete this ${itemLabel}?`}>
         <p className="text-sm text-ink-700">This also deletes all of {deleting?.name}&rsquo;s {farm ? 'calendar' : 'vaccination'} records. This cannot be undone.</p>
         <div className="mt-6 flex justify-end gap-3">
-          <button className="btn-ghost" onClick={() => setDeleting(null)}>Keep {itemLabel}</button>
-          <button className="btn bg-red-600 text-white hover:bg-red-700" onClick={() => { if (deleting) { removePet(deleting.id); toast(`${deleting.name} deleted`) } setDeleting(null) }}>Delete {itemLabel}</button>
+          <button className="btn-ghost" onClick={() => setDeleting(null)} disabled={deleteGuard.busy}>Keep {itemLabel}</button>
+          <button
+            className="btn bg-red-600 text-white hover:bg-red-700"
+            disabled={deleteGuard.busy}
+            onClick={() => {
+              const target = deleting
+              if (!target) return
+              void deleteGuard.run(async () => {
+                if (await removePet(target.id)) {
+                  toast(`${target.name} deleted`)
+                  setDeleting(null)
+                }
+              })
+            }}
+          >
+            {deleteGuard.busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Deleting…</> : `Delete ${itemLabel}`}
+          </button>
         </div>
       </Modal>
     </div>

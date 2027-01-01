@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { Pet, Vaccine } from '../models.js'
 import { requireAuth } from '../authMiddleware.js'
 import { toClient } from '../serialize.js'
+import { isDuplicateKeyError, requestIdFrom } from '../idempotency.js'
 
 const r = Router()
 r.use(requireAuth)
@@ -30,13 +31,31 @@ r.get('/', async (req, res) => {
 
 r.post('/', async (req, res) => {
   if (!req.body?.name?.trim()) return res.status(400).json({ error: 'Enter your pet\u2019s name.' })
-  const data = pick(req.body)
-  const created = await Pet.create({
-    ...data,
-    workspace: workspaceFrom(req.body.workspace, data.type),
-    ownerId: req.userId,
+  const requestId = requestIdFrom(req)
+  const shape = (pet) => ({
+    ...(typeof pet.toJSON === 'function' ? pet.toJSON() : pet),
+    workspace: workspaceFrom(pet.workspace, pet.type),
   })
-  res.json({ ...created.toJSON(), workspace: workspaceFrom(created.workspace, created.type) })
+  if (requestId) {
+    const existing = await Pet.findOne({ ownerId: req.userId, clientRequestId: requestId })
+    if (existing) return res.json(shape(existing))
+  }
+  const data = pick(req.body)
+  try {
+    const created = await Pet.create({
+      ...data,
+      workspace: workspaceFrom(req.body.workspace, data.type),
+      ownerId: req.userId,
+      ...(requestId ? { clientRequestId: requestId } : {}),
+    })
+    res.json(shape(created))
+  } catch (err) {
+    if (isDuplicateKeyError(err) && requestId) {
+      const existing = await Pet.findOne({ ownerId: req.userId, clientRequestId: requestId })
+      if (existing) return res.json(shape(existing))
+    }
+    throw err
+  }
 })
 
 const updatePet = async (req, res) => {

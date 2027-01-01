@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft, CalendarClock, CalendarDays, Check, ClipboardList, PawPrint, Pencil, Plus, SmilePlus, Stethoscope, Trash2, X } from 'lucide-react'
+import { ArrowLeft, CalendarClock, CalendarDays, Check, ClipboardList, Loader2, PawPrint, Pencil, Plus, SmilePlus, Stethoscope, Trash2, X } from 'lucide-react'
 import PetPicker from '../components/PetPicker'
 import EmptyState from '../components/EmptyState'
 import Modal from '../components/Modal'
@@ -14,6 +14,7 @@ import { useAuth } from '../context/AuthContext'
 import { usePets } from '../context/PetContext'
 import { useToast } from '../context/ToastContext'
 import { unviewedPinnedDateCount } from '../lib/calendarPins'
+import { useKeyedSubmitGuard, useSubmitGuard } from '../lib/mutationGuard'
 import type { Route } from '../hooks/useRoute'
 import {
   isValidReminderTime,
@@ -53,6 +54,8 @@ export default function Vaccination({
   const [marking, setMarking] = useState<Vaccine | null>(null)
   const [givenOn, setGivenOn] = useState(todayISO())
   const [savingDone, setSavingDone] = useState(false)
+  const savingDoneRef = useRef(false)
+  const deleteGuard = useKeyedSubmitGuard()
   const [petId, setPetId] = useState(pets[0]?.id ?? '')
   const [view, setView] = useState<'tracker' | 'records'>('tracker')
   const [editingPet, setEditingPet] = useState(false)
@@ -140,8 +143,11 @@ export default function Vaccination({
   }
 
   const deleteRecord = (record: Vaccine) => {
-    removeVaccine(record.id)
-    toast(farm ? 'Calendar entry removed' : 'Vaccine removed')
+    void deleteGuard.run(record.id, async () => {
+      if (await removeVaccine(record.id)) {
+        toast(farm ? 'Calendar entry removed' : 'Vaccine removed')
+      }
+    })
   }
 
   const markRecordDone = (record: Vaccine) => {
@@ -151,21 +157,26 @@ export default function Vaccination({
 
   const confirmDone = async () => {
     const record = marking
-    if (!record || savingDone || !givenOn || givenOn > todayISO()) return
+    if (!record || savingDoneRef.current || !givenOn || givenOn > todayISO()) return
+    savingDoneRef.current = true
     setSavingDone(true)
-    if (await updateVaccine(record.id, { givenDate: givenOn })) {
-      // If the schedule has a next dose or booster for this vaccine, add it as a new pending entry.
-      const after = records.map((r) => (r.id === record.id ? { ...r, givenDate: givenOn } : r))
-      const before = new Set(suggestVaccines(pet, records, rules).filter((s) => s.tracked).map((s) => s.name))
-      const next = farm ? [] : suggestVaccines(pet, after, rules).filter((s) => !s.tracked && before.has(s.name))
-      let added = ''
-      for (const s of next) {
-        if (await addSuggestion(s)) added = ` Next dose added for ${formatDate(s.dueDate)}.`
+    try {
+      if (await updateVaccine(record.id, { givenDate: givenOn })) {
+        // If the schedule has a next dose or booster for this vaccine, add it as a new pending entry.
+        const after = records.map((r) => (r.id === record.id ? { ...r, givenDate: givenOn } : r))
+        const before = new Set(suggestVaccines(pet, records, rules).filter((s) => s.tracked).map((s) => s.name))
+        const next = farm ? [] : suggestVaccines(pet, after, rules).filter((s) => !s.tracked && before.has(s.name))
+        let added = ''
+        for (const s of next) {
+          if (await addSuggestion(s)) added = ` Next dose added for ${formatDate(s.dueDate)}.`
+        }
+        toast(`${record.name} marked as done.${added}`)
+        setMarking(null)
       }
-      toast(`${record.name} marked as done.${added}`)
-      setMarking(null)
+    } finally {
+      savingDoneRef.current = false
+      setSavingDone(false)
     }
-    setSavingDone(false)
   }
 
   const addSuggestion = (s: Suggestion) => addVaccine({ petId: pet.id, name: s.name, dueDate: s.dueDate, reminder: true, reminderTime: preferredTime() })
@@ -216,7 +227,13 @@ export default function Vaccination({
                 action={<button type="button" className="btn-primary" onClick={addFromRecords}>{farm ? 'Add first entry' : 'Add first vaccine'}</button>}
               />
             ) : (
-              <CalendarRecordsList records={records} onEdit={openEdit} onDelete={deleteRecord} onMarkDone={markRecordDone} />
+              <CalendarRecordsList
+                records={records}
+                onEdit={openEdit}
+                onDelete={deleteRecord}
+                onMarkDone={markRecordDone}
+                isDeleting={(id) => deleteGuard.isBusy(id)}
+              />
             )}
           </section>
         </>
@@ -358,19 +375,21 @@ export default function Vaccination({
             onCancel={() => setEditingVaccine(null)}
             onDelete={async () => {
               const record = editingVaccine
-              await removeVaccine(record.id)
+              if (!(await removeVaccine(record.id))) return false
               toast(farm ? 'Calendar entry removed' : 'Vaccine removed')
               setEditingVaccine(null)
+              return true
             }}
             onSave={async (entry) => {
               const record = editingVaccine
-              await updateVaccine(record.id, {
+              const ok = await updateVaccine(record.id, {
                 name: entry.name,
                 dueDate: entry.dueDate,
                 emoji: entry.emoji ?? '',
                 reminder: entry.reminder,
                 reminderTime: entry.reminderTime ?? '',
               })
+              if (!ok) return false
               toast(`${entry.emoji ? `${entry.emoji} ` : ''}${entry.name} saved for ${formatDate(entry.dueDate)}`)
               setEditingVaccine(null)
               return true
@@ -379,16 +398,16 @@ export default function Vaccination({
         )}
       </Modal>
 
-      <Modal open={marking !== null} onClose={() => setMarking(null)} title={`Mark ${marking?.name ?? ''} as done`}>
+      <Modal open={marking !== null} onClose={() => { if (!savingDoneRef.current) setMarking(null) }} title={`Mark ${marking?.name ?? ''} as done`}>
         {marking && (
           <div className="grid gap-4">
             <Field label={farm ? 'Date done' : 'Date the vaccine was given'}>
-              <input type="date" className="input" max={todayISO()} value={givenOn} onChange={(e) => setGivenOn(e.target.value)} />
+              <input type="date" className="input" max={todayISO()} value={givenOn} onChange={(e) => setGivenOn(e.target.value)} disabled={savingDone} />
             </Field>
             <div className="flex justify-end gap-3">
               <button type="button" className="btn-ghost" onClick={() => setMarking(null)} disabled={savingDone}>Cancel</button>
-              <button type="button" className="btn-primary" onClick={confirmDone} disabled={savingDone || !givenOn || givenOn > todayISO()}>
-                <Check className="h-4 w-4" /> {savingDone ? 'Saving…' : 'Mark as done'}
+              <button type="button" className="btn-primary" onClick={() => void confirmDone()} disabled={savingDone || !givenOn || givenOn > todayISO()}>
+                {savingDone ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />} {savingDone ? 'Saving…' : 'Mark as done'}
               </button>
             </div>
           </div>
@@ -427,11 +446,12 @@ interface CalendarEntryDraft {
   reminderTime?: string
 }
 
-function CalendarRecordsList({ records, onEdit, onDelete, onMarkDone }: {
+function CalendarRecordsList({ records, onEdit, onDelete, onMarkDone, isDeleting }: {
   records: Vaccine[]
   onEdit: (record: Vaccine) => void
   onDelete: (record: Vaccine) => void
   onMarkDone: (record: Vaccine) => void
+  isDeleting: (id: string) => boolean
 }) {
   return (
     <ul className="grid grid-cols-1 gap-3">
@@ -456,11 +476,17 @@ function CalendarRecordsList({ records, onEdit, onDelete, onMarkDone }: {
                   <Check className="h-4 w-4" /> Mark as done
                 </button>
               )}
-              <button type="button" className="btn-ghost px-3 py-2" aria-label={`Edit ${r.name}`} onClick={() => onEdit(r)}>
+              <button type="button" className="btn-ghost px-3 py-2" aria-label={`Edit ${r.name}`} onClick={() => onEdit(r)} disabled={isDeleting(r.id)}>
                 <Pencil className="h-4 w-4" /> Edit
               </button>
-              <button type="button" className="rounded-xl p-2.5 text-ink-500 transition hover:bg-red-50 hover:text-red-600" aria-label={`Delete ${r.name}`} onClick={() => onDelete(r)}>
-                <Trash2 className="h-4 w-4" />
+              <button
+                type="button"
+                className="rounded-xl p-2.5 text-ink-500 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
+                aria-label={`Delete ${r.name}`}
+                onClick={() => onDelete(r)}
+                disabled={isDeleting(r.id)}
+              >
+                {isDeleting(r.id) ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
               </button>
             </div>
           </li>
@@ -477,7 +503,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
   initialName?: string
   onSave: (entry: CalendarEntryDraft) => Promise<boolean>
   onCancel: () => void
-  onDelete?: () => Promise<void>
+  onDelete?: () => Promise<boolean | void>
   submitLabel?: string
 }) {
   const { user } = useAuth()
@@ -493,8 +519,10 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
   const [alwaysUseTime, setAlwaysUseTime] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [deleting, setDeleting] = useState(false)
+  const saveGuard = useSubmitGuard()
+  const deleteGuard = useSubmitGuard()
+  const busy = saveGuard.busy
+  const deleting = deleteGuard.busy
 
   const today = todayISO()
   const isPastDate = Boolean(date) && date < today
@@ -506,37 +534,41 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
   const working = busy || deleting
   const canSave = Boolean(cleanName) && dateValid && timeValid && !working
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault()
+    if (working) return
     if (!cleanName) return setError('Enter a custom entry name first.')
     if (!dateValid) return setError('Choose a date for this entry.')
     if (reminderOn && !isValidReminderTime(effectiveTime)) return setError('Choose a reminder time or turn the reminder off.')
-    setError('')
-    setBusy(true)
-    if (alwaysUseTime && reminderOn) savePreferredReminderTime(user?.id, effectiveTime)
-    const ok = await onSave({
-      name: cleanName,
-      dueDate: date,
-      emoji: emoji || undefined,
-      reminder: reminderOn,
-      reminderTime: reminderOn ? effectiveTime : undefined,
+    void saveGuard.run(async () => {
+      setError('')
+      if (alwaysUseTime && reminderOn) savePreferredReminderTime(user?.id, effectiveTime)
+      try {
+        const ok = await onSave({
+          name: cleanName,
+          dueDate: date,
+          emoji: emoji || undefined,
+          reminder: reminderOn,
+          reminderTime: reminderOn ? effectiveTime : undefined,
+        })
+        if (!ok) setError('Could not save this entry. Please try again.')
+      } catch {
+        setError('Could not save this entry. Please try again.')
+      }
     })
-    if (!ok) {
-      setBusy(false)
-      setError('Could not save this entry. Please try again.')
-    }
   }
 
-  const handleDelete = async () => {
+  const handleDelete = () => {
     if (!onDelete || working) return
-    setError('')
-    setDeleting(true)
-    try {
-      await onDelete()
-    } catch {
-      setDeleting(false)
-      setError('Could not delete this entry. Please try again.')
-    }
+    void deleteGuard.run(async () => {
+      setError('')
+      try {
+        const ok = await onDelete()
+        if (ok === false) setError('Could not delete this entry. Please try again.')
+      } catch {
+        setError('Could not delete this entry. Please try again.')
+      }
+    })
   }
 
   return (
@@ -554,7 +586,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
             onChange={(e) => { setName(e.target.value); setError('') }}
             placeholder="e.g. Rabies vaccine, Travel checkup"
             autoFocus
-            disabled={busy}
+            disabled={working}
           />
         </Field>
 
@@ -563,7 +595,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
             <button
               type="button"
               onClick={() => setPickerOpen(true)}
-              disabled={busy}
+              disabled={working}
               className="btn-ghost px-3.5 py-2 text-sm"
               aria-haspopup="dialog"
             >
@@ -574,7 +606,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
               <button
                 type="button"
                 onClick={() => setEmoji('')}
-                disabled={busy}
+                disabled={working}
                 className="rounded-lg p-2 text-ink-500 transition hover:bg-ink-50 hover:text-ink-900"
                 aria-label="Remove emoji"
               >
@@ -608,7 +640,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
             className="input"
             value={date}
             onChange={(e) => { setDate(e.target.value); setError('') }}
-            disabled={busy}
+            disabled={working}
           />
         </Field>
 
@@ -631,7 +663,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
                 className="input"
                 value={time}
                 onChange={(e) => { setTime(e.target.value); setError('') }}
-                disabled={busy}
+                disabled={working}
               />
             </Field>
           )
@@ -649,7 +681,7 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
                 className="h-4 w-4 accent-brand-500"
                 checked={alwaysUseTime}
                 onChange={(e) => setAlwaysUseTime(e.target.checked)}
-                disabled={busy}
+                disabled={working}
               />
               Always use this time
             </label>
@@ -657,11 +689,12 @@ function CalendarEntryForm({ initialDate, initialEntry, petName, initialName = '
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2 sm:gap-3">
             {onDelete && (
               <button type="button" className="btn-danger px-3.5 py-2" onClick={handleDelete} disabled={working}>
-                <Trash2 className="h-4 w-4" /> {deleting ? 'Deleting…' : 'Delete'}
+                {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />} {deleting ? 'Deleting…' : 'Delete'}
               </button>
             )}
             <button type="button" className="btn-ghost" onClick={onCancel} disabled={working}>Cancel</button>
             <button type="submit" className="btn-primary" disabled={!canSave}>
+              {busy && <Loader2 className="h-4 w-4 animate-spin" />}
               {busy ? 'Saving…' : (submitLabel ?? (initialEntry ? 'Save' : 'Pin entry'))}
             </button>
           </div>

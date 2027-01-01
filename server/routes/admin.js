@@ -6,6 +6,7 @@ import { accountTypeOf, roleOf } from '../roles.js'
 import { validatePassword } from '../passwordRules.js'
 import { toClient } from '../serialize.js'
 import { readVaccineCsv, replaceSchedule } from '../vaccineCsv.js'
+import { isDuplicateKeyError, requestIdFrom } from '../idempotency.js'
 
 const r = Router()
 r.use(requireAuth, requireAdmin)
@@ -45,13 +46,20 @@ r.post('/users', async (req, res) => {
     return res.status(409).json({ error: 'This email already has an account. Change its role in the list.' })
   }
   const createdRole = role === 'admin' ? 'admin' : role === 'farmer' ? 'farmer' : 'pet_owner'
-  await User.create({
-    name, email, phone: '', city: '',
-    role: createdRole,
-    accountType: createdRole === 'farmer' ? 'farmer' : 'pet_owner',
-    mustChangePassword: true,
-    passwordHash: await bcrypt.hash(password, 10),
-  })
+  try {
+    await User.create({
+      name, email, phone: '', city: '',
+      role: createdRole,
+      accountType: createdRole === 'farmer' ? 'farmer' : 'pet_owner',
+      mustChangePassword: true,
+      passwordHash: await bcrypt.hash(password, 10),
+    })
+  } catch (err) {
+    if (isDuplicateKeyError(err)) {
+      return res.status(409).json({ error: 'This email already has an account. Change its role in the list.' })
+    }
+    throw err
+  }
   res.json({ ok: true })
 })
 
@@ -154,8 +162,21 @@ function readProduct(body = {}) {
 r.post('/products', async (req, res) => {
   const data = readProduct(req.body)
   if (!data) return res.status(400).json({ error: 'Enter name, category and price.' })
-  await Product.create(data)
-  res.json({ ok: true })
+  const requestId = requestIdFrom(req)
+  if (requestId) {
+    const existing = await Product.findOne({ clientRequestId: requestId })
+    if (existing) return res.json({ ok: true, id: existing.id })
+  }
+  try {
+    const created = await Product.create({ ...data, ...(requestId ? { clientRequestId: requestId } : {}) })
+    res.json({ ok: true, id: created.id })
+  } catch (err) {
+    if (isDuplicateKeyError(err) && requestId) {
+      const existing = await Product.findOne({ clientRequestId: requestId })
+      if (existing) return res.json({ ok: true, id: existing.id })
+    }
+    throw err
+  }
 })
 
 r.patch('/products/:id', async (req, res) => {

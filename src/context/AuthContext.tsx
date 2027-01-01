@@ -13,7 +13,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth'
 import type { PetType, SignupRole, User } from '../types'
-import { ApiError, TOKEN_KEY, api, clearAuthStorage, errorText, getToken, setToken } from '../lib/api'
+import { ApiError, TOKEN_KEY, api, apiPostIdempotent, clearAuthStorage, errorText, getToken, setToken } from '../lib/api'
 import { clearCachedAccount, readCachedUser, writeCachedUser } from '../lib/cache'
 import { clearNotifications, clearPreferredReminderTime, ensureWelcomeNotification } from '../lib/notifications'
 import { resetSessionSync, seedSession, startSessionSync } from '../lib/sessionSync'
@@ -58,8 +58,11 @@ interface AuthContextValue {
   changePassword: (current: string, next: string) => Promise<string | null>
   updateProfile: (patch: EditableProfile) => Promise<boolean>
   logout: () => void
-  deleteAccount: () => void
+  /** Deletes the account and logs out. Resolves true when the server deleted it. */
+  deleteAccount: () => Promise<boolean>
 }
+
+const BUSY_AUTH_MESSAGE = 'Please wait for the current request to finish.'
 
 export const GOOGLE_NOT_FOUND_MESSAGE = 'User not found or create a account'
 const GOOGLE_PENDING_KEY = 'vetzora:google-signin-pending'
@@ -173,6 +176,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Bumped on logout so any in-flight restore/sign-in request cannot log the user back in.
   const sessionEpochRef = useRef(0)
   const signedOutRef = useRef(false)
+  // Synchronous in-flight locks so double clicks/Enter repeats never send duplicate mutations.
+  const authOpsRef = useRef(new Set<string>())
+  const acquire = (key: string) => {
+    if (authOpsRef.current.has(key)) return false
+    authOpsRef.current.add(key)
+    return true
+  }
+  const release = (key: string) => { authOpsRef.current.delete(key) }
 
   // Restore the session from the saved token.
   useEffect(() => {
@@ -252,7 +263,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const exchangeFirebase = useCallback(async (fbUser: FirebaseUser, extra: Record<string, unknown> = {}) => {
     const idToken = await fbUser.getIdToken()
-    return api<AuthResponse>('/auth/firebase', 'POST', { idToken, ...extra })
+    // The server dedupes accounts by Firebase UID and email; the request id lets retries be traced.
+    return apiPostIdempotent<AuthResponse>('/auth/firebase', { idToken, ...extra })
   }, [])
 
   // Completes the Google redirect flow when popups are blocked and the page reloads.
@@ -313,65 +325,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [exchangeFirebase, startSession, toast])
 
   const signup = useCallback(async (input: SignupInput) => {
-    const cleanEmail = input.email.trim().toLowerCase()
-    if (!isFirebaseConfigured()) return FIREBASE_CONFIG_ERROR
-    let fbUser: FirebaseUser | null = null
+    if (!acquire('signup')) return BUSY_AUTH_MESSAGE
     try {
-      const credential = await createUserWithEmailAndPassword(getFirebaseAuth(), cleanEmail, input.password)
-      fbUser = credential.user
-      // Sign-up stays minimal: name, role, phone and city are collected in onboarding.
-      const res = await exchangeFirebase(fbUser, {
-        password: input.password,
-        signUp: true,
-      })
-      // A brand-new Firebase email/password signup always gets the in-app welcome greeting.
-      ensureWelcomeNotification(res.user.id)
-      startSession(res)
-      return null
-    } catch (e) {
-      if (fbUser) {
-        // A rejected signup (for example an existing local account) must not leave a
-        // duplicate Firebase email/password account behind.
-        if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
-          await deleteFirebaseUser(fbUser).catch(() => {})
+      const cleanEmail = input.email.trim().toLowerCase()
+      if (!isFirebaseConfigured()) return FIREBASE_CONFIG_ERROR
+      let fbUser: FirebaseUser | null = null
+      try {
+        const credential = await createUserWithEmailAndPassword(getFirebaseAuth(), cleanEmail, input.password)
+        fbUser = credential.user
+        // Sign-up stays minimal: name, role, phone and city are collected in onboarding.
+        const res = await exchangeFirebase(fbUser, {
+          password: input.password,
+          signUp: true,
+        })
+        // A brand-new Firebase email/password signup always gets the in-app welcome greeting.
+        ensureWelcomeNotification(res.user.id)
+        startSession(res)
+        return null
+      } catch (e) {
+        if (fbUser) {
+          // A rejected signup (for example an existing local account) must not leave a
+          // duplicate Firebase email/password account behind.
+          if (e instanceof ApiError && e.status >= 400 && e.status < 500) {
+            await deleteFirebaseUser(fbUser).catch(() => {})
+          }
+          await safeSignOut()
+          return e instanceof ApiError ? errorText(e) : firebaseErrorText(e)
         }
-        await safeSignOut()
-        return e instanceof ApiError ? errorText(e) : firebaseErrorText(e)
+        return firebaseErrorText(e)
       }
-      return firebaseErrorText(e)
+    } finally {
+      release('signup')
     }
   }, [exchangeFirebase, startSession])
 
   const login = useCallback(async (email: string, password: string) => {
-    const cleanEmail = email.trim().toLowerCase()
+    if (!acquire('login')) return BUSY_AUTH_MESSAGE
     try {
-      // Firebase Email/Password is the primary login for new accounts.
-      const credential = await signInWithEmailAndPassword(getFirebaseAuth(), cleanEmail, password)
+      const cleanEmail = email.trim().toLowerCase()
       try {
-        const res = await exchangeFirebase(credential.user, { password })
-        startSession(res)
-        return null
+        // Firebase Email/Password is the primary login for new accounts.
+        const credential = await signInWithEmailAndPassword(getFirebaseAuth(), cleanEmail, password)
+        try {
+          const res = await exchangeFirebase(credential.user, { password })
+          startSession(res)
+          return null
+        } catch (e) {
+          // The API rejects a stale Firebase password after an in-app OTP reset, so never
+          // fall back using that same rejected password.
+          await safeSignOut()
+          return errorText(e)
+        }
       } catch (e) {
-        // The API rejects a stale Firebase password after an in-app OTP reset, so never
-        // fall back using that same rejected password.
-        await safeSignOut()
-        return errorText(e)
-      }
-    } catch (e) {
-      const code = firebaseErrorCode(e)
-      if (code === 'auth/invalid-email') return 'Enter a valid email address.'
-      if (code === 'auth/too-many-requests') return firebaseErrorText(e)
+        const code = firebaseErrorCode(e)
+        if (code === 'auth/invalid-email') return 'Enter a valid email address.'
+        if (code === 'auth/too-many-requests') return firebaseErrorText(e)
 
-      // Fallback for older local MongoDB accounts and for passwords changed through the
-      // custom OTP reset flow (which updates the API's bcrypt hash).
-      try {
-        const res = await api<AuthResponse>('/auth/login', 'POST', { email: cleanEmail, password })
-        await safeSignOut()
-        startSession(res)
-        return null
-      } catch (apiErr) {
-        return errorText(apiErr)
+        // Fallback for older local MongoDB accounts and for passwords changed through the
+        // custom OTP reset flow (which updates the API's bcrypt hash).
+        try {
+          const res = await api<AuthResponse>('/auth/login', 'POST', { email: cleanEmail, password })
+          await safeSignOut()
+          startSession(res)
+          return null
+        } catch (apiErr) {
+          return errorText(apiErr)
+        }
       }
+    } finally {
+      release('login')
     }
   }, [exchangeFirebase, startSession])
 
@@ -394,49 +416,61 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [exchangeFirebase, startSession])
 
   const loginWithGoogle = useCallback(async (hint?: GoogleProfileHint, options?: { signUp?: boolean }) => {
-    const signUp = options?.signUp === true
-    if (!isFirebaseConfigured()) return FIREBASE_CONFIG_ERROR
+    if (!acquire('google')) return BUSY_AUTH_MESSAGE
     try {
-      const credential = await signInWithPopup(getFirebaseAuth(), googleProvider)
-      return finishGoogleSignIn(credential.user, hint, signUp)
-    } catch (e) {
-      const code = firebaseErrorCode(e)
-      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
-        try {
-          saveGooglePending({ signUp, hint })
-          await signInWithRedirect(getFirebaseAuth(), googleProvider)
-          return null
-        } catch (redirectErr) {
-          clearGooglePending()
-          return firebaseErrorText(redirectErr)
+      const signUp = options?.signUp === true
+      if (!isFirebaseConfigured()) return FIREBASE_CONFIG_ERROR
+      try {
+        const credential = await signInWithPopup(getFirebaseAuth(), googleProvider)
+        return await finishGoogleSignIn(credential.user, hint, signUp)
+      } catch (e) {
+        const code = firebaseErrorCode(e)
+        if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+          try {
+            saveGooglePending({ signUp, hint })
+            await signInWithRedirect(getFirebaseAuth(), googleProvider)
+            return null
+          } catch (redirectErr) {
+            clearGooglePending()
+            return firebaseErrorText(redirectErr)
+          }
         }
-      }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+          return firebaseErrorText(e)
+        }
         return firebaseErrorText(e)
       }
-      return firebaseErrorText(e)
+    } finally {
+      release('google')
     }
   }, [finishGoogleSignIn])
 
   const requestPasswordReset = useCallback(async (email: string) => {
+    if (!acquire('requestPasswordReset')) return BUSY_AUTH_MESSAGE
     try {
       await api('/auth/forgot-password', 'POST', { email })
       return null
     } catch (e) {
       return errorText(e)
+    } finally {
+      release('requestPasswordReset')
     }
   }, [])
 
   const verifyResetOtp = useCallback(async (email: string, otp: string) => {
+    if (!acquire('verifyResetOtp')) return BUSY_AUTH_MESSAGE
     try {
       await api('/auth/verify-otp', 'POST', { email, otp })
       return null
     } catch (e) {
       return errorText(e)
+    } finally {
+      release('verifyResetOtp')
     }
   }, [])
 
   const resetPassword = useCallback(async (email: string, otp: string, password: string) => {
+    if (!acquire('resetPassword')) return BUSY_AUTH_MESSAGE
     try {
       const res = await api<AuthResponse>('/auth/reset-password', 'POST', { email, otp, password })
       // The custom OTP reset changes the API password; sign out any stale Firebase session.
@@ -445,56 +479,64 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return null
     } catch (e) {
       return errorText(e)
+    } finally {
+      release('resetPassword')
     }
   }, [startSession])
 
   const updateProfile = useCallback(
     async (patch: EditableProfile) => {
       if (!user) return false
-      const body = { ...patch }
-      if ('avatar' in patch && !patch.avatar) body.avatar = '' // empty string clears the photo
-      const nextAccountType = patch.accountType
-      const previous = user
-      const optimistic: User = {
-        ...user,
-        ...body,
-        ...(nextAccountType
-          ? { accountType: nextAccountType, role: isAdminRole(user) ? user.role : nextAccountType }
-          : {}),
-      }
-      setUser(optimistic)
-      writeCachedUser(optimistic)
+      if (!acquire('updateProfile')) return false
       try {
-        const saved = await api<User>('/auth/profile', 'PATCH', body)
-        // Keep requested values if an older server omits the newly added fields.
-        const normalized: User = {
-          ...saved,
-          ...(nextAccountType && !saved.accountType
-            ? { accountType: nextAccountType, role: isAdminRole(saved) ? saved.role : nextAccountType }
-            : {}),
-          ...(typeof patch.onboardingCompleted === 'boolean' && typeof saved.onboardingCompleted !== 'boolean'
-            ? { onboardingCompleted: patch.onboardingCompleted }
+        const body = { ...patch }
+        if ('avatar' in patch && !patch.avatar) body.avatar = '' // empty string clears the photo
+        const nextAccountType = patch.accountType
+        const previous = user
+        const optimistic: User = {
+          ...user,
+          ...body,
+          ...(nextAccountType
+            ? { accountType: nextAccountType, role: isAdminRole(user) ? user.role : nextAccountType }
             : {}),
         }
-        setUser(normalized)
-        writeCachedUser(normalized)
-        if (workspaceFor(previous) !== workspaceFor(normalized)) {
-          replaceRouteUrl(homeRouteFor(normalized))
-          window.dispatchEvent(new PopStateEvent('popstate'))
-          window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+        setUser(optimistic)
+        writeCachedUser(optimistic)
+        try {
+          const saved = await api<User>('/auth/profile', 'PATCH', body)
+          // Keep requested values if an older server omits the newly added fields.
+          const normalized: User = {
+            ...saved,
+            ...(nextAccountType && !saved.accountType
+              ? { accountType: nextAccountType, role: isAdminRole(saved) ? saved.role : nextAccountType }
+              : {}),
+            ...(typeof patch.onboardingCompleted === 'boolean' && typeof saved.onboardingCompleted !== 'boolean'
+              ? { onboardingCompleted: patch.onboardingCompleted }
+              : {}),
+          }
+          setUser(normalized)
+          writeCachedUser(normalized)
+          if (workspaceFor(previous) !== workspaceFor(normalized)) {
+            replaceRouteUrl(homeRouteFor(normalized))
+            window.dispatchEvent(new PopStateEvent('popstate'))
+            window.scrollTo({ top: 0, left: 0, behavior: 'auto' })
+          }
+          return true
+        } catch (e) {
+          setUser(previous)
+          writeCachedUser(previous)
+          toast(errorText(e), 'error')
+          return false
         }
-        return true
-      } catch (e) {
-        setUser(previous)
-        writeCachedUser(previous)
-        toast(errorText(e), 'error')
-        return false
+      } finally {
+        release('updateProfile')
       }
     },
     [user, toast],
   )
 
   const changePassword = useCallback(async (current: string, next: string) => {
+    if (!acquire('changePassword')) return BUSY_AUTH_MESSAGE
     try {
       const res = await api<{ ok: boolean; token?: string }>('/auth/change-password', 'POST', { current, next })
       if (res?.token) {
@@ -526,6 +568,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return null
     } catch (e) {
       return errorText(e)
+    } finally {
+      release('changePassword')
     }
   }, [user])
 
@@ -554,30 +598,36 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })
   }, [])
 
-  const deleteAccount = useCallback(() => {
-    if (!user) return
-    api('/auth/account', 'DELETE')
-      .then(() => {
-        if (isFirebaseConfigured()) {
-          try {
-            const fbUser = getFirebaseAuth().currentUser
-            if (fbUser) {
-              void deleteFirebaseUser(fbUser)
-                .catch(() => {})
-                .finally(() => { void safeSignOut() })
-            }
-          } catch {
-            /* account deletion on the API succeeded */
+  const deleteAccount = useCallback(async () => {
+    if (!user) return false
+    if (!acquire('deleteAccount')) return false
+    try {
+      await api('/auth/account', 'DELETE')
+      if (isFirebaseConfigured()) {
+        try {
+          const fbUser = getFirebaseAuth().currentUser
+          if (fbUser) {
+            void deleteFirebaseUser(fbUser)
+              .catch(() => {})
+              .finally(() => { void safeSignOut() })
           }
+        } catch {
+          /* account deletion on the API succeeded */
         }
-        try { localStorage.removeItem(`vetzora:cart:${user.id}`) } catch { /* ignore */ }
-        clearFarmActivityStorage(user.id)
-        clearNotifications(user.id)
-        clearPreferredReminderTime(user.id)
-        clearCachedAccount(user.id)
-        logout()
-      })
-      .catch((e) => toast(errorText(e), 'error'))
+      }
+      try { localStorage.removeItem(`vetzora:cart:${user.id}`) } catch { /* ignore */ }
+      clearFarmActivityStorage(user.id)
+      clearNotifications(user.id)
+      clearPreferredReminderTime(user.id)
+      clearCachedAccount(user.id)
+      logout()
+      return true
+    } catch (e) {
+      toast(errorText(e), 'error')
+      return false
+    } finally {
+      release('deleteAccount')
+    }
   }, [user, logout, toast])
 
   const value = useMemo(

@@ -4,6 +4,7 @@ import { Post, User } from '../models.js'
 import { requireAuth } from '../authMiddleware.js'
 import { accountTypeOf } from '../roles.js'
 import { canManageContent } from '../contentOwnership.js'
+import { isDuplicateKeyError, requestIdFrom } from '../idempotency.js'
 
 const r = Router()
 r.use(requireAuth)
@@ -41,15 +42,30 @@ r.get('/', async (_req, res) => {
 r.post('/', async (req, res) => {
   const text = (req.body?.text ?? '').trim().slice(0, 400)
   if (!text) return res.status(400).json({ error: 'Write something first.' })
+  const requestId = requestIdFrom(req)
   const user = await User.findById(req.userId)
-  const post = await Post.create({
-    authorId: user.id,
-    author: user.name,
-    authorRole: publicRoleOf(user),
-    text,
-    tag: req.body?.tag || 'Question',
-  })
-  res.json(await serializePost(post))
+  if (!user) return res.status(401).json({ error: 'Please log in again.' })
+  if (requestId) {
+    const existing = await Post.findOne({ authorId: user.id, clientRequestId: requestId })
+    if (existing) return res.json(await serializePost(existing))
+  }
+  try {
+    const post = await Post.create({
+      authorId: user.id,
+      author: user.name,
+      authorRole: publicRoleOf(user),
+      text,
+      tag: req.body?.tag || 'Question',
+      ...(requestId ? { clientRequestId: requestId } : {}),
+    })
+    res.json(await serializePost(post))
+  } catch (err) {
+    if (isDuplicateKeyError(err) && requestId) {
+      const existing = await Post.findOne({ authorId: user.id, clientRequestId: requestId })
+      if (existing) return res.json(await serializePost(existing))
+    }
+    throw err
+  }
 })
 
 async function updatePost(req, res) {
@@ -89,23 +105,36 @@ r.put('/:id', updatePost)
 r.delete('/:id', deletePost)
 
 r.post('/:id/like', async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'Post not found.' })
   const post = await Post.findById(req.params.id)
   if (!post) return res.status(404).json({ error: 'Post not found.' })
-  const i = post.likedBy.indexOf(req.userId)
-  if (i >= 0) post.likedBy.splice(i, 1)
-  else post.likedBy.push(req.userId)
-  await post.save()
-  res.json(await serializePost(post))
+  // Accept an explicit desired state so retries/parallel clicks cannot toggle twice.
+  const liked = typeof req.body?.liked === 'boolean' ? req.body.liked : !post.likedBy.includes(req.userId)
+  const update = liked ? { $addToSet: { likedBy: req.userId } } : { $pull: { likedBy: req.userId } }
+  const updated = await Post.findByIdAndUpdate(post._id, update, { new: true })
+  res.json(await serializePost(updated))
 })
 
 r.post('/:id/comments', async (req, res) => {
   const text = (req.body?.text ?? '').trim().slice(0, 300)
   if (!text) return res.status(400).json({ error: 'Write a comment first.' })
-  const [user, post] = await Promise.all([User.findById(req.userId), Post.findById(req.params.id)])
-  if (!post) return res.status(404).json({ error: 'Post not found.' })
-  post.comments.push({ author: user.name, text })
-  await post.save()
-  res.json(await serializePost(post))
+  if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'Post not found.' })
+  const requestId = requestIdFrom(req)
+  const user = await User.findById(req.userId)
+  if (!user) return res.status(401).json({ error: 'Please log in again.' })
+
+  const filter = { _id: req.params.id }
+  // Atomic check + push: a retried request with the same key cannot add a second comment.
+  if (requestId) filter['comments.clientRequestId'] = { $ne: requestId }
+  const updated = await Post.findOneAndUpdate(
+    filter,
+    { $push: { comments: { author: user.name, text, ...(requestId ? { clientRequestId: requestId } : {}) } } },
+    { new: true },
+  )
+  if (updated) return res.json(await serializePost(updated))
+  const existing = await Post.findById(req.params.id)
+  if (!existing) return res.status(404).json({ error: 'Post not found.' })
+  res.json(await serializePost(existing))
 })
 
 export default r

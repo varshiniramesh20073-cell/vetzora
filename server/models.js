@@ -72,6 +72,8 @@ const petSchema = new Schema({
   // Keeps Pet Owner profiles and Farmer livestock profiles separate under one account.
   workspace: { type: String, enum: ['pet_owner', 'farmer'], default: 'pet_owner' },
   publicId: { type: String, unique: true, default: () => crypto.randomBytes(6).toString('hex') },
+  // Client-generated key so retried or double-clicked submissions never create duplicate pets.
+  clientRequestId: { type: String, unique: true, sparse: true },
 }, opts)
 // Covers the pet-list query and its createdAt sort without an in-memory sort.
 petSchema.index({ ownerId: 1, createdAt: 1 })
@@ -87,6 +89,8 @@ const vaccineSchema = new Schema({
   emoji: String,
   reminder: { type: Boolean, default: true },
   reminderTime: String,
+  // Client-generated key so retried or double-clicked submissions never create duplicate entries.
+  clientRequestId: { type: String, unique: true, sparse: true },
 }, opts)
 // Covers list-by-owner, list-by-owner+pet and cascade delete by pet.
 vaccineSchema.index({ ownerId: 1, petId: 1 })
@@ -105,7 +109,13 @@ const vaccineRuleSchema = new Schema({
 
 export const VaccineRule = model('VaccineRule', vaccineRuleSchema)
 
-const commentSchema = new Schema({ author: String, text: String }, { toJSON: json })
+const commentSchema = new Schema({
+  author: String,
+  text: String,
+  createdAt: { type: Date, default: Date.now },
+  // Client-generated key checked atomically on push so retried comments are not duplicated.
+  clientRequestId: { type: String, default: '' },
+}, { toJSON: json })
 
 const postSchema = new Schema({
   authorId: String,
@@ -116,6 +126,8 @@ const postSchema = new Schema({
   tag: String,
   likedBy: { type: [String], default: [] },
   comments: { type: [commentSchema], default: [] },
+  // Client-generated key so retried or double-clicked submissions never create duplicate posts.
+  clientRequestId: { type: String, unique: true, sparse: true },
 }, opts)
 postSchema.index({ authorId: 1 })
 
@@ -128,6 +140,8 @@ const alertCommentSchema = new Schema({
   // Set on replies: the top-level comment id they belong to and the author being replied to.
   parentId: { type: String, default: null },
   replyToAuthor: { type: String, default: '' },
+  // Client-generated key checked atomically on push so retried comments/replies are not duplicated.
+  clientRequestId: { type: String, default: '' },
 }, {
   versionKey: false,
   toJSON: {
@@ -185,6 +199,8 @@ const productSchema = new Schema({
   icon: { type: String, default: 'gift' },
   tone: { type: String, default: 'bg-brand-100 text-brand-700' },
   rating: { type: Number, default: 4.5 },
+  // Client-generated key so retried admin product submissions return the same product.
+  clientRequestId: { type: String, unique: true, sparse: true },
 }, opts)
 
 export const Product = model('Product', productSchema)

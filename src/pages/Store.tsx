@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bath, Bed, Bone, Cookie, Dog, Fish, Gift, Heart, Pill, Plus, Search, Shirt, ShoppingBag, Star, type LucideIcon } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import EmptyState from '../components/EmptyState'
@@ -15,6 +15,19 @@ export default function Store({ embedded = false }: { embedded?: boolean }) {
   const toast = useToast()
   const [cat, setCat] = useState<'All' | ProductCategory>('All')
   const [q, setQ] = useState('')
+  // Swallows accidental double-clicks on Add while still allowing intentional repeat adds.
+  const addLocks = useRef<Map<string, number>>(new Map())
+  useEffect(() => () => {
+    for (const timer of addLocks.current.values()) window.clearTimeout(timer)
+    addLocks.current.clear()
+  }, [])
+
+  const addToCart = (p: Product) => {
+    if (addLocks.current.has(p.id)) return
+    addLocks.current.set(p.id, window.setTimeout(() => addLocks.current.delete(p.id), 400))
+    add(p.id)
+    toast(`${p.name} added to cart`)
+  }
 
   const items = useMemo(
     () => (products ?? []).filter((p) => (cat === 'All' || p.category === cat) && p.name.toLowerCase().includes(q.trim().toLowerCase())),
@@ -67,7 +80,7 @@ export default function Store({ embedded = false }: { embedded?: boolean }) {
                 {p.affiliateUrl ? (
                   <a className="btn-primary px-3.5 py-2" href={p.affiliateUrl} target="_blank" rel="noopener noreferrer sponsored">Buy</a>
                 ) : (
-                  <button className="btn-primary px-3.5 py-2" onClick={() => { add(p.id); toast(`${p.name} added to cart`) }}>
+                  <button className="btn-primary px-3.5 py-2" onClick={() => addToCart(p)}>
                     <Plus className="h-4 w-4" /> {inCart ? `Add (${inCart})` : 'Add'}
                   </button>
                 )}

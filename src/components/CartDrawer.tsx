@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react'
 import { useCart } from '../context/CartContext'
 import { useToast } from '../context/ToastContext'
@@ -7,9 +7,13 @@ import { inr } from '../lib/utils'
 export default function CartDrawer() {
   const { open, setOpen, lines, total, setQty, clear } = useCart()
   const toast = useToast()
+  const placingRef = useRef(false)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      placingRef.current = false
+      return
+    }
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
     window.addEventListener('keydown', onKey)
     document.body.style.overflow = 'hidden'
@@ -22,6 +26,8 @@ export default function CartDrawer() {
   if (!open) return null
 
   const checkout = () => {
+    if (placingRef.current) return
+    placingRef.current = true
     clear()
     setOpen(false)
     toast('Order placed. This is a demo, so no payment was taken.')

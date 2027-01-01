@@ -8,7 +8,14 @@ import Store from './Store'
 import AIAnalyzer from './AIAnalyzer'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../context/ToastContext'
-import { api, errorText } from '../lib/api'
+import { api, apiPostIdempotent, errorText, makeClientRequestId } from '../lib/api'
+import {
+  clearStableRequestId,
+  stableRequestId,
+  useKeyedSubmitGuard,
+  useSubmitGuard,
+  type PendingRequest,
+} from '../lib/mutationGuard'
 import { canManageCommunityItem, isFarmer } from '../lib/roles'
 import { PET_TYPES } from '../data'
 import type { AlertComment, LitterAlert, PetType, Post } from '../types'
@@ -95,6 +102,12 @@ function Feed() {
   const [pendingDelete, setPendingDelete] = useState<Post | null>(null)
   const [deleting, setDeleting] = useState(false)
   const deleteLockRef = useRef(false)
+  const publishGuard = useSubmitGuard()
+  const publishRequestRef = useRef<PendingRequest | null>(null)
+  const likeGuard = useKeyedSubmitGuard()
+  const [sendingComment, setSendingComment] = useState(false)
+  const commentLockRef = useRef(false)
+  const commentRequestRef = useRef<PendingRequest | null>(null)
 
   useEffect(() => {
     api<Post[]>('/posts').then(setPosts).catch((e) => { toast(errorText(e), 'error'); setPosts([]) })
@@ -106,29 +119,62 @@ function Feed() {
 
   const replace = (post: Post) => setPosts((ps) => (ps ?? []).map((p) => (p.id === post.id ? post : p)))
 
-  const publish = async (e: FormEvent) => {
+  const publish = (e: FormEvent) => {
     e.preventDefault()
-    if (!text.trim()) return
-    try {
-      const created = await api<Post>('/posts', 'POST', { text: text.trim() })
-      setPosts((p) => [created, ...(p ?? [])])
-      setText('')
-      toast('Posted to the community')
-    } catch (err) { toast(errorText(err), 'error') }
+    const nextText = text.trim()
+    if (!nextText) return
+    void publishGuard.run(async () => {
+      try {
+        const requestId = stableRequestId(publishRequestRef, nextText)
+        const created = await apiPostIdempotent<Post>('/posts', { text: nextText }, requestId)
+        clearStableRequestId(publishRequestRef)
+        setPosts((current) => {
+          const list = current ?? []
+          return list.some((item) => item.id === created.id) ? list.map((item) => (item.id === created.id ? created : item)) : [created, ...list]
+        })
+        setText('')
+        toast('Posted to the community')
+      } catch (err) { toast(errorText(err), 'error') }
+    })
   }
 
-  const like = async (id: string) => {
-    // Update the heart straight away, then confirm with the server.
-    setPosts((ps) => (ps ?? []).map((p) => (p.id === id ? { ...p, likedBy: p.likedBy.includes(user.id) ? p.likedBy.filter((x) => x !== user.id) : [...p.likedBy, user.id] } : p)))
-    try { replace(await api<Post>(`/posts/${id}/like`, 'POST')) } catch (err) { toast(errorText(err), 'error') }
+  const like = (id: string) => {
+    const target = (posts ?? []).find((p) => p.id === id)
+    if (!target) return
+    const liked = !target.likedBy.includes(user.id)
+    void likeGuard.run(id, async () => {
+      // Update the heart straight away, then confirm with the server using the desired state.
+      const optimistic = {
+        ...target,
+        likedBy: liked ? [...target.likedBy, user.id] : target.likedBy.filter((x) => x !== user.id),
+      }
+      replace(optimistic)
+      try {
+        replace(await api<Post>(`/posts/${id}/like`, 'POST', { liked }))
+      } catch (err) {
+        replace(target)
+        toast(errorText(err), 'error')
+      }
+    })
   }
 
   const addComment = async (id: string) => {
-    if (!comment.trim()) return
+    const nextText = comment.trim()
+    if (!nextText || commentLockRef.current) return
+    commentLockRef.current = true
+    setSendingComment(true)
     try {
-      replace(await api<Post>(`/posts/${id}/comments`, 'POST', { text: comment.trim() }))
+      const requestId = stableRequestId(commentRequestRef, `${id}:${nextText}`)
+      const updated = await apiPostIdempotent<Post>(`/posts/${id}/comments`, { text: nextText }, requestId)
+      clearStableRequestId(commentRequestRef)
+      replace(updated)
       setComment('')
-    } catch (err) { toast(errorText(err), 'error') }
+    } catch (err) {
+      toast(errorText(err), 'error')
+    } finally {
+      commentLockRef.current = false
+      setSendingComment(false)
+    }
   }
 
   const startEdit = (post: Post) => {
@@ -189,9 +235,11 @@ function Feed() {
   return (
     <div className="mx-auto grid max-w-2xl gap-4">
       <form onSubmit={publish} className="card animate-fade-up p-4 sm:p-5">
-        <textarea className="input min-h-20 resize-y" value={text} onChange={(e) => setText(e.target.value)} placeholder={farmer ? 'Share something with the community…' : 'Share something with other pet parents…'} maxLength={400} />
+        <textarea className="input min-h-20 resize-y" value={text} onChange={(e) => setText(e.target.value)} placeholder={farmer ? 'Share something with the community…' : 'Share something with other pet parents…'} maxLength={400} disabled={publishGuard.busy} />
         <div className="mt-3 flex justify-end">
-          <button className="btn-primary" disabled={!text.trim()}><Send className="h-4 w-4" /> Post</button>
+          <button className="btn-primary" disabled={!text.trim() || publishGuard.busy}>
+            {publishGuard.busy ? <><Loader2 className="h-4 w-4 animate-spin" /> Posting…</> : <><Send className="h-4 w-4" /> Post</>}
+          </button>
         </div>
       </form>
 
@@ -240,7 +288,7 @@ function Feed() {
               <p className="mt-3 whitespace-pre-wrap text-ink-800">{p.text}</p>
             )}
             <footer className="mt-4 flex flex-wrap items-center gap-2 border-t border-ink-100 pt-3">
-              <button onClick={() => like(p.id)} aria-pressed={liked} className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition active:scale-90 ${liked ? 'bg-rose-50 text-rose-600' : 'text-ink-500 hover:bg-ink-50'}`}>
+              <button onClick={() => like(p.id)} disabled={likeGuard.isBusy(p.id)} aria-pressed={liked} className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition active:scale-90 disabled:cursor-not-allowed disabled:opacity-60 ${liked ? 'bg-rose-50 text-rose-600' : 'text-ink-500 hover:bg-ink-50'}`}>
                 <Heart className={`h-4 w-4 ${liked ? 'fill-current' : ''}`} /> {p.likedBy.length}
               </button>
               <button onClick={() => { setOpenId(open ? null : p.id); setComment('') }} className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold text-ink-500 transition hover:bg-ink-50">
@@ -273,8 +321,17 @@ function Feed() {
                   <p key={c.id} className="rounded-xl bg-ink-50 px-3 py-2 text-sm"><span className="font-semibold">{c.author}</span> {c.text}</p>
                 ))}
                 <div className="flex gap-2">
-                  <input className="input" value={comment} onChange={(e) => setComment(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addComment(p.id)} placeholder="Write a comment" />
-                  <button className="btn-dark px-3" onClick={() => addComment(p.id)} aria-label="Send comment"><Send className="h-4 w-4" /></button>
+                  <input
+                    className="input"
+                    value={comment}
+                    onChange={(e) => setComment(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void addComment(p.id) } }}
+                    placeholder="Write a comment"
+                    disabled={sendingComment}
+                  />
+                  <button className="btn-dark px-3" onClick={() => void addComment(p.id)} disabled={!comment.trim() || sendingComment} aria-label="Send comment">
+                    {sendingComment ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                  </button>
                 </div>
               </div>
             )}
@@ -319,12 +376,14 @@ function AlertCard({
   const [comment, setComment] = useState('')
   const [sending, setSending] = useState(false)
   const commentLockRef = useRef(false)
+  const commentRequestRef = useRef<PendingRequest | null>(null)
   // Reply threads start collapsed; only threads the user expands (or the one opened from a notification) are shown.
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [replyingTo, setReplyingTo] = useState<{ rootId: string; parentId: string; author: string } | null>(null)
   const [replyText, setReplyText] = useState('')
   const [sendingReply, setSendingReply] = useState(false)
   const replyLockRef = useRef(false)
+  const replyRequestRef = useRef<PendingRequest | null>(null)
   const cardRef = useRef<HTMLElement>(null)
   const comments = alert.comments ?? []
   const roots = comments.filter((c) => !c.parentId)
@@ -366,7 +425,9 @@ function AlertCard({
     commentLockRef.current = true
     setSending(true)
     try {
-      const updated = await api<LitterAlert>(`/alerts/${alert.id}/comments`, 'POST', { text })
+      const requestId = stableRequestId(commentRequestRef, text)
+      const updated = await apiPostIdempotent<LitterAlert>(`/alerts/${alert.id}/comments`, { text }, requestId)
+      clearStableRequestId(commentRequestRef)
       onUpdated({ ...updated, comments: updated.comments ?? [] })
       setComment('')
     } catch (err) {
@@ -399,10 +460,12 @@ function AlertCard({
     replyLockRef.current = true
     setSendingReply(true)
     try {
-      const updated = await api<LitterAlert>(`/alerts/${alert.id}/comments`, 'POST', {
+      const requestId = stableRequestId(replyRequestRef, `${target.parentId}:${text}`)
+      const updated = await apiPostIdempotent<LitterAlert>(`/alerts/${alert.id}/comments`, {
         text,
         parentId: target.parentId,
-      })
+      }, requestId)
+      clearStableRequestId(replyRequestRef)
       onUpdated({ ...updated, comments: updated.comments ?? [] })
       // Show the thread with the new reply right away.
       setExpanded((previous) => {
@@ -569,13 +632,6 @@ function AlertCard({
   )
 }
 
-function makeClientRequestId() {
-  try {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
-  } catch { /* fall through */ }
-  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
-}
-
 function Alerts() {
   const { user } = useAuth()
   const toast = useToast()
@@ -661,12 +717,7 @@ function Alerts() {
         // Keep the same request id across retries of a failed submission.
         const clientRequestId = requestIdRef.current ?? makeClientRequestId()
         requestIdRef.current = clientRequestId
-        const created = await api<LitterAlert>(
-          '/alerts',
-          'POST',
-          { ...form, city, clientRequestId },
-          { 'Idempotency-Key': clientRequestId },
-        )
+        const created = await apiPostIdempotent<LitterAlert>('/alerts', { ...form, city }, clientRequestId)
         const nextAlert = { ...created, comments: created.comments ?? [] }
         setAlerts((list) => {
           const current = list ?? []

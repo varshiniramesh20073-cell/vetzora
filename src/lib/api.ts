@@ -88,6 +88,14 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
   }
 }
 
+/** Client-generated id used with Idempotency-Key / clientRequestId to make POST retries safe. */
+export function makeClientRequestId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  } catch { /* fall through */ }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`
+}
+
 export async function api<T>(path: string, method = 'GET', body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
   const res = await fetchWithTimeout(BASE + path, {
     method,
@@ -95,6 +103,17 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, extra
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   return readJson<T>(res)
+}
+
+/**
+ * POST a record-creating request with a stable idempotency key.
+ * Retries with the same requestId return the originally created record instead of a duplicate.
+ */
+export async function apiPostIdempotent<T>(path: string, body: unknown, requestId = makeClientRequestId()): Promise<T> {
+  const payload = body && typeof body === 'object' && !Array.isArray(body)
+    ? { ...(body as Record<string, unknown>), clientRequestId: requestId }
+    : body
+  return api<T>(path, 'POST', payload, { 'Idempotency-Key': requestId })
 }
 
 /** POST a multipart form (for example an uploaded video). The browser sets the boundary header. */

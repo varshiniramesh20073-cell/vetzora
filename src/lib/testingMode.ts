@@ -16,8 +16,13 @@ interface TestingStore {
   vaccines: Vaccine[]
   posts: Post[]
   alerts: LitterAlert[]
-  // Maps an idempotency key to the alert it created so retries return the same alert.
+  // Maps an idempotency key to the record it created so retries return the same record.
   alertRequestIds?: Record<string, string>
+  postRequestIds?: Record<string, string>
+  postCommentRequestIds?: Record<string, string>
+  alertCommentRequestIds?: Record<string, string>
+  petRequestIds?: Record<string, string>
+  vaccineRequestIds?: Record<string, string>
   activities?: import('../types').FarmActivity[]
   passwordUpdatedAt?: string
 }
@@ -160,11 +165,15 @@ function publicPet(store: TestingStore, pet: StoredPet): PublicPet {
  * Handles every API request made while testing mode is active.
  * Data is read from and written to localStorage, so nothing reaches MongoDB.
  */
-export function localApiRequest<T>(path: string, method = 'GET', body?: unknown): T {
+export function localApiRequest<T>(path: string, method = 'GET', body?: unknown, idempotencyKey?: string): T {
   const cleanPath = path.split('?')[0].replace(/^\/+|\/+$/g, '')
   const parts = cleanPath ? cleanPath.split('/').map((p) => decodeURIComponent(p)) : []
   const verb = method.toUpperCase()
   const payload = asRecord(body)
+  const rawRequestId = (typeof idempotencyKey === 'string' && idempotencyKey.trim())
+    || (typeof payload.clientRequestId === 'string' && payload.clientRequestId.trim())
+    || ''
+  const requestId = rawRequestId.slice(0, 100)
   const now = () => new Date().toISOString()
 
   // auth
@@ -214,6 +223,11 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
     }
     if (parts.length === 1 && verb === 'POST') {
       const store = getStore()
+      if (requestId) {
+        const existingId = store.petRequestIds?.[requestId]
+        const existing = existingId ? store.pets.find((p) => p.id === existingId) : undefined
+        if (existing) return clone(existing) as T
+      }
       const name = typeof payload.name === 'string' ? payload.name.trim() : ''
       if (!name) throw new LocalApiError(400, 'Enter your pet\u2019s name.')
       const timestamp = now()
@@ -235,6 +249,7 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
         updatedAt: timestamp,
       }
       store.pets.push(pet)
+      if (requestId) store.petRequestIds = { ...(store.petRequestIds ?? {}), [requestId]: pet.id }
       saveStore(store)
       return clone(pet) as T
     }
@@ -262,6 +277,11 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
     }
     if (parts.length === 1 && verb === 'POST') {
       const store = getStore()
+      if (requestId) {
+        const existingId = store.vaccineRequestIds?.[requestId]
+        const existing = existingId ? store.vaccines.find((v) => v.id === existingId) : undefined
+        if (existing) return clone(existing) as T
+      }
       const name = typeof payload.name === 'string' ? payload.name.trim() : ''
       const dueDate = typeof payload.dueDate === 'string' ? payload.dueDate : ''
       if (!name || !dueDate) throw new LocalApiError(400, 'Enter the vaccine name and date.')
@@ -273,6 +293,7 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
       if (typeof payload.reminder === 'boolean') vaccine.reminder = payload.reminder
       if (typeof payload.reminderTime === 'string' && payload.reminderTime) vaccine.reminderTime = payload.reminderTime
       store.vaccines.push(vaccine)
+      if (requestId) store.vaccineRequestIds = { ...(store.vaccineRequestIds ?? {}), [requestId]: vaccine.id }
       saveStore(store)
       return clone(vaccine) as T
     }
@@ -304,6 +325,11 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
     }
     if (parts.length === 1 && verb === 'POST') {
       const store = getStore()
+      if (requestId) {
+        const existingId = store.postRequestIds?.[requestId]
+        const existing = existingId ? store.posts.find((p) => p.id === existingId) : undefined
+        if (existing) return clone(existing) as T
+      }
       const text = (typeof payload.text === 'string' ? payload.text : '').trim().slice(0, 400)
       if (!text) throw new LocalApiError(400, 'Write something first.')
       const post: Post = {
@@ -318,6 +344,7 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
         comments: [],
       }
       store.posts.unshift(post)
+      if (requestId) store.postRequestIds = { ...(store.postRequestIds ?? {}), [requestId]: post.id }
       saveStore(store)
       return clone(post) as T
     }
@@ -353,18 +380,26 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
       const post = store.posts.find((p) => p.id === parts[1])
       if (!post) throw new LocalApiError(404, 'Post not found.')
       const index = post.likedBy.indexOf(store.user.id)
-      if (index >= 0) post.likedBy.splice(index, 1)
-      else post.likedBy.push(store.user.id)
+      const liked = typeof payload.liked === 'boolean' ? payload.liked : index < 0
+      if (liked && index < 0) post.likedBy.push(store.user.id)
+      else if (!liked && index >= 0) post.likedBy.splice(index, 1)
       saveStore(store)
       return clone(post) as T
     }
     if (parts.length === 3 && parts[2] === 'comments' && verb === 'POST') {
       const store = getStore()
-      const text = (typeof payload.text === 'string' ? payload.text : '').trim().slice(0, 300)
-      if (!text) throw new LocalApiError(400, 'Write a comment first.')
       const post = store.posts.find((p) => p.id === parts[1])
       if (!post) throw new LocalApiError(404, 'Post not found.')
-      post.comments.push({ id: randomHex(8), author: store.user.name, text })
+      const commentKey = requestId ? `${parts[1]}:${requestId}` : ''
+      const existingCommentId = commentKey ? store.postCommentRequestIds?.[commentKey] : undefined
+      if (existingCommentId && post.comments.some((c) => c.id === existingCommentId)) {
+        return clone(post) as T
+      }
+      const text = (typeof payload.text === 'string' ? payload.text : '').trim().slice(0, 300)
+      if (!text) throw new LocalApiError(400, 'Write a comment first.')
+      const comment = { id: randomHex(8), author: store.user.name, text }
+      post.comments.push(comment)
+      if (commentKey) store.postCommentRequestIds = { ...(store.postCommentRequestIds ?? {}), [commentKey]: comment.id }
       saveStore(store)
       return clone(post) as T
     }
@@ -382,7 +417,6 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
       const store = getStore()
       const city = typeof payload.city === 'string' ? payload.city.trim() : ''
       if (!city) throw new LocalApiError(400, 'Enter the city.')
-      const requestId = typeof payload.clientRequestId === 'string' ? payload.clientRequestId.trim().slice(0, 100) : ''
       const existingId = requestId ? store.alertRequestIds?.[requestId] : undefined
       const existing = existingId ? store.alerts.find((a) => a.id === existingId) : undefined
       if (existing) return clone(existing) as T
@@ -445,10 +479,15 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
     }
     if (parts.length === 3 && parts[2] === 'comments' && verb === 'POST') {
       const store = getStore()
-      const text = (typeof payload.text === 'string' ? payload.text : '').trim().slice(0, 300)
-      if (!text) throw new LocalApiError(400, 'Write a comment first.')
       const alert = store.alerts.find((a) => a.id === parts[1])
       if (!alert) throw new LocalApiError(404, 'Alert not found.')
+      const commentKey = requestId ? `${parts[1]}:${requestId}` : ''
+      const existingCommentId = commentKey ? store.alertCommentRequestIds?.[commentKey] : undefined
+      if (existingCommentId && (alert.comments ?? []).some((c) => c.id === existingCommentId)) {
+        return clone(alert) as T
+      }
+      const text = (typeof payload.text === 'string' ? payload.text : '').trim().slice(0, 300)
+      if (!text) throw new LocalApiError(400, 'Write a comment first.')
       const parentId = typeof payload.parentId === 'string' ? payload.parentId.trim() : ''
       let storedParentId: string | null = null
       let replyToAuthor = ''
@@ -458,17 +497,18 @@ export function localApiRequest<T>(path: string, method = 'GET', body?: unknown)
         storedParentId = parent.parentId ?? parent.id
         replyToAuthor = parent.author
       }
-      alert.comments = [
-        ...(alert.comments ?? []),
-        {
-          id: randomHex(8),
-          author: store.user.name,
-          text,
-          createdAt: now(),
-          parentId: storedParentId,
-          replyToAuthor,
-        },
-      ]
+      const comment = {
+        id: randomHex(8),
+        author: store.user.name,
+        text,
+        createdAt: now(),
+        parentId: storedParentId,
+        replyToAuthor,
+      }
+      alert.comments = [...(alert.comments ?? []), comment]
+      if (commentKey) {
+        store.alertCommentRequestIds = { ...(store.alertCommentRequestIds ?? {}), [commentKey]: comment.id }
+      }
       saveStore(store)
       return clone(alert) as T
     }
