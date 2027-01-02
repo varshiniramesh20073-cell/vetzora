@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
 import { ArrowLeft, Loader2, MessageCircle, Send } from 'lucide-react'
 import FollowButton from '../../components/FollowButton'
 import { useAuth } from '../../context/AuthContext'
@@ -53,6 +53,9 @@ export default function Messages() {
   const sendRequestRef = useRef<PendingRequest | null>(null)
   const activeIdRef = useRef<string | null>(null)
   const messageListRef = useRef<HTMLDivElement>(null)
+  // Auto-scroll only when the reader is at the bottom (or just sent a message).
+  const nearBottomRef = useRef(true)
+  const lastMessageIdRef = useRef<string | null>(null)
 
   const loadConversations = useCallback(() => {
     api<Conversation[]>('/social/conversations')
@@ -68,12 +71,12 @@ export default function Messages() {
 
   const loadChat = useCallback(async (partnerId: string) => {
     try {
+      // Opening (or focusing) the chat marks the other person's messages as read.
       const data = await api<{ user: SocialUser; messages: DirectMessage[] }>(`/social/messages/${partnerId}`)
       if (activeIdRef.current !== partnerId) return
       setActive(data.user)
       setMessages(data.messages)
       setChatError('')
-      // Opening the chat marks unread messages as read.
       void refresh()
     } catch (err) {
       if (activeIdRef.current !== partnerId) return
@@ -82,6 +85,11 @@ export default function Messages() {
     }
   }, [refresh])
 
+  const resetThreadView = () => {
+    nearBottomRef.current = true
+    lastMessageIdRef.current = null
+  }
+
   const openChat = useCallback((partner: SocialUser) => {
     activeIdRef.current = partner.id
     setActiveId(partner.id)
@@ -89,6 +97,8 @@ export default function Messages() {
     setMessages(null)
     setChatError('')
     setText('')
+    nearBottomRef.current = true
+    lastMessageIdRef.current = null
     void loadChat(partner.id)
   }, [loadChat])
 
@@ -99,6 +109,8 @@ export default function Messages() {
     setMessages(null)
     setChatError('')
     setText('')
+    nearBottomRef.current = true
+    lastMessageIdRef.current = null
     void loadChat(partnerId)
   }, [loadChat])
 
@@ -109,6 +121,7 @@ export default function Messages() {
     setMessages(null)
     setChatError('')
     setText('')
+    resetThreadView()
   }
 
   useEffect(() => {
@@ -119,12 +132,43 @@ export default function Messages() {
     loadPeople()
   }, [loadPeople, followTick])
 
-  // Keep the open chat and the chat header in sync with live follow/message events.
+  // Live message updates: reload the open chat only while the tab is visible.
+  useEffect(() => {
+    const id = activeIdRef.current
+    if (!id) return
+    if (document.visibilityState !== 'visible') return
+    void loadChat(id)
+  }, [messageTick, loadChat])
+
+  // Clearing unread on focus: re-open the focused thread so new messages are marked read.
   useEffect(() => {
     if (!activeId) return
-    void loadChat(activeId)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messageTick])
+    const sync = () => {
+      if (document.visibilityState !== 'visible') return
+      const id = activeIdRef.current
+      if (!id) return
+      void loadChat(id)
+    }
+    window.addEventListener('focus', sync)
+    window.addEventListener('online', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('online', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [activeId, loadChat])
+
+  // Short fallback sync while the real-time stream is disconnected.
+  useEffect(() => {
+    const onSync = () => {
+      loadConversations()
+      const id = activeIdRef.current
+      if (id && document.visibilityState === 'visible') void loadChat(id)
+    }
+    window.addEventListener('vetzora:social-sync', onSync)
+    return () => window.removeEventListener('vetzora:social-sync', onSync)
+  }, [loadConversations, loadChat])
 
   useEffect(() => {
     if (!activeId) return
@@ -148,10 +192,27 @@ export default function Messages() {
     return () => window.removeEventListener(MESSAGE_FOCUS_EVENT, onFocusRequest)
   }, [openChatById])
 
+  // Auto-scroll to bottom only for a new incoming/sent message (or first open).
+  // A refetch of the same messages never moves the reader's manual scroll position.
   useEffect(() => {
     const el = messageListRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages, activeId])
+    if (!el || !messages) return
+    const last = messages.length > 0 ? messages[messages.length - 1] : null
+    const lastId = last?.id ?? null
+    const isNew = lastId !== null && lastId !== lastMessageIdRef.current
+    const isOwn = Boolean(last && last.senderId === user?.id)
+    const shouldScroll = lastMessageIdRef.current === null || (isNew && (nearBottomRef.current || isOwn))
+    lastMessageIdRef.current = lastId
+    if (shouldScroll) {
+      nearBottomRef.current = true
+      el.scrollTop = el.scrollHeight
+    }
+  }, [messages, activeId, user?.id])
+
+  const onThreadScroll = (event: UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  }
 
   if (!user) return null
 
@@ -185,10 +246,11 @@ export default function Messages() {
   const showDiscovery = counts.following === 0
   const activeUser = active ?? conversations?.find((c) => c.user.id === activeId)?.user ?? null
   const ownBubble = farmer ? 'bg-leaf-600 text-white' : 'bg-orange-500 text-white'
+  const unreadBadge = farmer ? 'bg-leaf-600' : 'bg-orange-500'
 
   return (
-    <div className="mx-auto grid max-w-5xl gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
-      <aside className={`card min-w-0 p-4 sm:p-5 ${activeId ? 'hidden lg:block' : ''}`}>
+    <div className="mx-auto grid max-w-5xl gap-4 lg:h-[min(72vh,660px)] lg:min-h-[420px] lg:grid-cols-[320px_minmax(0,1fr)]">
+      <aside className={`card min-w-0 p-4 sm:p-5 lg:min-h-0 lg:overflow-y-auto ${activeId ? 'hidden lg:block' : ''}`}>
         <h2 className="text-lg font-bold">Messages</h2>
         <p className="mt-0.5 text-xs text-ink-500">Follow people and chat directly with them.</p>
 
@@ -252,7 +314,9 @@ export default function Messages() {
                     <div className="flex shrink-0 flex-col items-end gap-1">
                       {c.lastMessage && <span className="text-[10px] text-ink-400">{formatMessageTime(c.lastMessage.createdAt)}</span>}
                       {c.unread > 0 && (
-                        <span className="grid h-5 min-w-5 place-items-center rounded-full bg-orange-500 px-1.5 text-[10px] font-bold text-white">{c.unread}</span>
+                        <span className={`grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[10px] font-bold text-white ${unreadBadge}`}>
+                          {c.unread > 99 ? '99+' : c.unread}
+                        </span>
                       )}
                     </div>
                   </button>
@@ -263,17 +327,17 @@ export default function Messages() {
         </section>
       </aside>
 
-      <section className={`card min-w-0 p-4 sm:p-5 ${activeId ? '' : 'hidden lg:block'}`}>
+      <section className={`card flex min-w-0 flex-col overflow-hidden p-4 sm:p-5 lg:min-h-0 ${activeId ? '' : 'hidden lg:flex'}`}>
         {!activeId ? (
-          <div className="grid h-full min-h-[280px] place-items-center text-center">
+          <div className="grid h-full min-h-[280px] flex-1 place-items-center text-center">
             <div>
               <MessageCircle className="mx-auto h-8 w-8 text-ink-300" />
               <p className="mt-2 text-sm text-ink-500">Select a chat to start messaging.</p>
             </div>
           </div>
         ) : (
-          <div className="flex h-[460px] flex-col">
-            <header className="flex items-center gap-3 border-b border-ink-100 pb-3">
+          <div className="flex h-[min(70dvh,560px)] min-h-[320px] flex-col lg:h-auto lg:min-h-0 lg:flex-1">
+            <header className="flex shrink-0 items-center gap-3 border-b border-ink-100 pb-3">
               <button type="button" onClick={closeChat} className="rounded-lg p-1.5 text-ink-500 transition hover:bg-ink-50 lg:hidden" aria-label="Back to chats">
                 <ArrowLeft className="h-5 w-5" />
               </button>
@@ -291,7 +355,11 @@ export default function Messages() {
               {activeUser && <FollowButton userId={activeUser.id} />}
             </header>
 
-            <div ref={messageListRef} className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain py-3">
+            <div
+              ref={messageListRef}
+              onScroll={onThreadScroll}
+              className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain py-3"
+            >
               {chatError ? (
                 <p className="py-6 text-center text-sm text-red-600">{chatError}</p>
               ) : messages === null ? (
@@ -313,7 +381,7 @@ export default function Messages() {
               )}
             </div>
 
-            <form onSubmit={send} className="flex gap-2 border-t border-ink-100 pt-3">
+            <form onSubmit={send} className="flex shrink-0 gap-2 border-t border-ink-100 pt-3">
               <input
                 className="input min-w-0 flex-1"
                 value={text}

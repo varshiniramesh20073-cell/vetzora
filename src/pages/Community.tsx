@@ -101,7 +101,12 @@ export default function Community() {
             <Icon className="h-4 w-4 shrink-0" />
             {label}
             {key === 'messages' && unread > 0 && (
-              <span className="grid h-5 min-w-5 place-items-center rounded-full bg-orange-500 px-1.5 text-[10px] font-bold text-white" aria-label={`${unread} unread messages`}>{unread}</span>
+              <span
+                className={`grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[10px] font-bold text-white ${farmer ? 'bg-leaf-600' : 'bg-orange-500'}`}
+                aria-label={`${unread} unread ${unread === 1 ? 'message' : 'messages'}`}
+              >
+                {unread > 99 ? '99+' : unread}
+              </span>
             )}
           </button>
         ))}

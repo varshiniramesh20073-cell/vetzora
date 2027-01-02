@@ -9,6 +9,8 @@ import {
   isNotificationUnread,
   loadNotifications,
   loadPendingReminderClaims,
+  loadRemoteNotified,
+  saveRemoteNotified,
   requestBrowserNotificationPermission,
   saveNotifications,
   savePendingReminderClaims,
@@ -54,11 +56,16 @@ export function NotificationProvider({ userId, children }: { userId: string; chi
   const pendingClaimsRef = useRef<Set<string>>(new Set(loadPendingReminderClaims(userId)))
   const flushingClaimsRef = useRef<Set<string>>(new Set())
   const mountedRef = useRef(true)
+  const remoteNotifiedRef = useRef<Set<string>>(loadRemoteNotified(userId))
 
   useEffect(() => {
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+
+  useEffect(() => {
+    remoteNotifiedRef.current = loadRemoteNotified(userId)
+  }, [userId])
 
   const queueReminderClaim = useCallback((vaccineId: string) => {
     if (!vaccineId) return
@@ -130,14 +137,36 @@ export function NotificationProvider({ userId, children }: { userId: string; chi
     window.addEventListener('focus', onFocus)
     window.addEventListener('online', onFocus)
     document.addEventListener('visibilitychange', onVisibility)
+    // Follow/message events on the live stream make the bell refetch straight away.
+    window.addEventListener('vetzora:social-notify', onFocus)
     return () => {
       cancelled = true
       window.clearInterval(interval)
       window.removeEventListener('focus', onFocus)
       window.removeEventListener('online', onFocus)
       document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('vetzora:social-notify', onFocus)
     }
   }, [userId])
+
+  // Missed-message and follow notifications queued by the server are shown once as a
+  // browser alert when permission is granted (for messages, that is on return to the app).
+  useEffect(() => {
+    if (permission !== 'granted') return
+    const fresh = remoteNotifications.filter((n) =>
+      (n.kind === 'message' || n.kind === 'follow') && !remoteNotifiedRef.current.has(n.id))
+    if (fresh.length === 0) return
+    void (async () => {
+      for (const notification of fresh) {
+        if (!mountedRef.current) return
+        if (remoteNotifiedRef.current.has(notification.id)) continue
+        remoteNotifiedRef.current.add(notification.id)
+        const shown = await showBrowserNotification(notification)
+        if (shown) saveRemoteNotified(userId, remoteNotifiedRef.current)
+        else remoteNotifiedRef.current.delete(notification.id)
+      }
+    })()
+  }, [remoteNotifications, permission, userId])
 
   const checkNow = useCallback(() => {
     setToday((previous) => {

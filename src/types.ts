@@ -63,7 +63,7 @@ export interface User {
 
 export interface AppNotification {
   id: string
-  kind: 'welcome' | 'vaccine' | 'alert_comment' | 'post_comment'
+  kind: 'welcome' | 'vaccine' | 'alert_comment' | 'post_comment' | 'follow' | 'message'
   title: string
   message: string
   createdAt: string
@@ -73,6 +73,11 @@ export interface AppNotification {
   postId?: string
   commentId?: string
   replyId?: string
+  /** Missed message notification target: the account that sent the message. */
+  partnerId?: string
+  /** Follow notification target: the account that started following. */
+  followerId?: string
+  actorId?: string
   actorName?: string
   /** Local date (YYYY-MM-DD) when this notification becomes due. Omit for immediate notifications. */
   remindOn?: string

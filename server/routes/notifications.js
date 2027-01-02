@@ -20,6 +20,9 @@ function serializeNotification(notification) {
     postId: data.postId ?? undefined,
     commentId: data.commentId ?? undefined,
     replyId: data.replyId || undefined,
+    partnerId: data.partnerId || undefined,
+    followerId: data.followerId || undefined,
+    actorId: data.actorId || undefined,
     actorName: data.actorName ?? undefined,
   }
 }

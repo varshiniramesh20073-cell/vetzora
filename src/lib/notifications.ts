@@ -7,6 +7,7 @@ const DISMISSED_PREFIX = 'vetzora:notifications-dismissed:'
 const REMINDER_TIME_PREFIX = 'vetzora:reminder-time:'
 const PENDING_CLAIMS_PREFIX = 'vetzora:reminder-claims:'
 const MAX_STORED = 80
+const REMOTE_NOTIFIED_PREFIX = 'vetzora:remote-notified:'
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
 
@@ -25,8 +26,29 @@ function isNotification(value: unknown): value is AppNotification {
   if (!value || typeof value !== 'object') return false
   const n = value as Partial<AppNotification>
   return typeof n.id === 'string' &&
-    (n.kind === 'welcome' || n.kind === 'vaccine' || n.kind === 'alert_comment' || n.kind === 'post_comment') &&
+    (n.kind === 'welcome' || n.kind === 'vaccine' || n.kind === 'alert_comment' || n.kind === 'post_comment' || n.kind === 'follow' || n.kind === 'message') &&
     typeof n.title === 'string' && typeof n.message === 'string' && typeof n.createdAt === 'string'
+}
+
+/** Ids of server notifications already shown as a browser notification on this device. */
+export function loadRemoteNotified(userId: string): Set<string> {
+  if (!userId) return new Set()
+  try {
+    const raw = localStorage.getItem(`${REMOTE_NOTIFIED_PREFIX}${userId}`)
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return new Set()
+    return new Set(parsed.filter((id): id is string => typeof id === 'string'))
+  } catch {
+    return new Set()
+  }
+}
+
+export function saveRemoteNotified(userId: string, ids: Set<string>) {
+  if (!userId) return
+  try {
+    localStorage.setItem(`${REMOTE_NOTIFIED_PREFIX}${userId}`, JSON.stringify([...ids].slice(-MAX_STORED * 2)))
+  } catch { /* storage blocked: the in-memory set still prevents repeats this session */ }
 }
 
 export function loadNotifications(userId: string): AppNotification[] {
@@ -378,7 +400,7 @@ export async function requestBrowserNotificationPermission(): Promise<BrowserNot
 function notificationUrl(notification: AppNotification) {
   const route = notification.kind === 'welcome'
     ? 'addpet'
-    : notification.kind === 'alert_comment' || notification.kind === 'post_comment'
+    : notification.kind === 'alert_comment' || notification.kind === 'post_comment' || notification.kind === 'follow' || notification.kind === 'message'
       ? 'community'
       : 'vaccination'
   return `${window.location.origin}${import.meta.env.BASE_URL}#/${route}`

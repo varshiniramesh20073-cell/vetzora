@@ -16,6 +16,12 @@ export function subscribe(userId, res) {
   }
 }
 
+/** True while the user has at least one open real-time stream (signed in and connected). */
+export function isOnline(userId) {
+  const set = channels.get(String(userId))
+  return Boolean(set && set.size > 0)
+}
+
 export function publish(userId, event) {
   const set = channels.get(String(userId))
   if (!set) return

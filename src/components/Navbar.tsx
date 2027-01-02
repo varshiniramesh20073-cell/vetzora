@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bell, CalendarDays, CheckCheck, ClipboardList, Clock, Home, Info, LayoutGrid, LogIn, LogOut, Menu, MessageCircle, PawPrint, QrCode, ShoppingBag, ShoppingCart, ShieldCheck, Syringe, Trash2, User as UserIcon, Users, X, type LucideIcon } from 'lucide-react'
+import { Bell, CalendarDays, CheckCheck, ClipboardList, Clock, Home, Info, LayoutGrid, LogIn, LogOut, Menu, MessageCircle, MessageSquare, PawPrint, QrCode, ShoppingBag, ShoppingCart, ShieldCheck, Syringe, Trash2, User as UserIcon, UserPlus, Users, X, type LucideIcon } from 'lucide-react'
 import Logo from './Logo'
 import UserAvatar from './UserAvatar'
 import { useAuth } from '../context/AuthContext'
@@ -11,6 +11,7 @@ import { isNotificationDelivered } from '../lib/notifications'
 import { formatDate, formatTimeLabel, timeAgo } from '../lib/utils'
 import { homeRouteFor, isFarmer } from '../lib/roles'
 import { requestAlertFocus, requestPostFocus } from '../lib/alertFocus'
+import { requestChat } from '../lib/messageFocus'
 import type { Route } from '../hooks/useRoute'
 import type { AppNotification } from '../types'
 
@@ -136,6 +137,13 @@ function AuthedNavbar({ route, onNavigate }: Props) {
     } else if (n.kind === 'post_comment' && n.postId) {
       markRead(n.id)
       requestPostFocus({ postId: n.postId, commentId: n.commentId })
+    } else if (n.kind === 'message' && n.partnerId) {
+      markRead(n.id)
+      requestChat(n.partnerId)
+    } else if (n.kind === 'follow') {
+      markRead(n.id)
+      setNotif(false)
+      return
     } else {
       return
     }
@@ -338,7 +346,9 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                       const unread = delivered && !n.readAt
                       const opensAlert = n.kind === 'alert_comment' && Boolean(n.alertId)
                       const opensPost = n.kind === 'post_comment' && Boolean(n.postId)
-                      const opensTarget = opensAlert || opensPost
+                      const opensChat = n.kind === 'message' && Boolean(n.partnerId)
+                      const opensFollow = n.kind === 'follow'
+                      const opensTarget = opensAlert || opensPost || opensChat || opensFollow
                       return (
                         <li
                           key={n.id}
@@ -366,9 +376,13 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                                   ? <PawPrint className="h-4 w-4" />
                                   : n.kind === 'alert_comment' || n.kind === 'post_comment'
                                     ? <MessageCircle className="h-4 w-4" />
-                                    : n.emoji
-                                      ? <span className="text-base leading-none" aria-hidden>{n.emoji}</span>
-                                      : <Syringe className="h-4 w-4" />}
+                                    : n.kind === 'message'
+                                      ? <MessageSquare className="h-4 w-4" />
+                                      : n.kind === 'follow'
+                                        ? <UserPlus className="h-4 w-4" />
+                                        : n.emoji
+                                          ? <span className="text-base leading-none" aria-hidden>{n.emoji}</span>
+                                          : <Syringe className="h-4 w-4" />}
                             </span>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-start justify-between gap-2">
@@ -382,13 +396,19 @@ function AuthedNavbar({ route, onNavigate }: Props) {
                               {opensPost && (
                                 <p className="mt-1 text-[11px] font-semibold text-brand-600">Open post &amp; comments</p>
                               )}
+                              {opensChat && (
+                                <p className="mt-1 text-[11px] font-semibold text-brand-600">Open chat</p>
+                              )}
+                              {opensFollow && (
+                                <p className="mt-1 text-[11px] font-semibold text-brand-600">New follower</p>
+                              )}
                               <div className="mt-2 flex items-center justify-between gap-2">
                                 <span className="text-[11px] font-medium text-ink-500">
                                   {!delivered
                                     ? `Scheduled for ${formatDate(n.remindOn ?? '')}${n.remindTime ? `, ${formatTimeLabel(n.remindTime)}` : ''}`
                                     : n.kind === 'vaccine' && n.dueDate
                                       ? `Due ${formatDate(n.dueDate)}${n.remindTime ? `, ${formatTimeLabel(n.remindTime)}` : ''}`
-                                      : n.kind === 'alert_comment' || n.kind === 'post_comment'
+                                      : n.kind === 'alert_comment' || n.kind === 'post_comment' || n.kind === 'message' || n.kind === 'follow'
                                         ? timeAgo(n.createdAt)
                                         : 'Just now'}
                                 </span>

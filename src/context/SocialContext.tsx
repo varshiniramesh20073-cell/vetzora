@@ -68,39 +68,64 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     }
   }, [userId])
 
-  // Live updates: SSE stream pushes follow/message hints; a slow poll is the fallback.
+  // Live updates: one SSE stream per signed-in user (room per user id). The browser
+  // auto-reconnects the stream; a short fallback sync runs only while it is disconnected.
   useEffect(() => {
     setSummary(EMPTY_SUMMARY)
     setReady(false)
     if (!userId) return
     let cancelled = false
     void refresh()
+    const onOnline = () => { if (!cancelled) void refresh() }
+    window.addEventListener('online', onOnline)
+    window.addEventListener('focus', onOnline)
     const token = getToken()
-    if (!token) return
+    if (!token) {
+      return () => {
+        window.removeEventListener('online', onOnline)
+        window.removeEventListener('focus', onOnline)
+      }
+    }
     const source = new EventSource(`${API_BASE}/social/events?token=${encodeURIComponent(token)}`)
+    source.onopen = () => { if (!cancelled) void refresh() }
     source.onmessage = (event) => {
       if (cancelled) return
-      let data: { type?: string } = {}
+      let data: { type?: string; message?: { senderId?: string; recipientId?: string } } = {}
       try {
-        data = JSON.parse(event.data) as { type?: string }
+        data = JSON.parse(event.data) as typeof data
       } catch {
         return
       }
-      if (data.type === 'follow') {
+      if (data.type === 'follow' || data.type === 'notification') {
         setFollowTick((n) => n + 1)
         void refresh()
+        // The bell panel refetches its persisted notifications immediately.
+        window.dispatchEvent(new CustomEvent('vetzora:social-notify'))
       } else if (data.type === 'message') {
+        // Incoming message: bump the Messages unread badge right away, then confirm.
+        const incoming = data.message && data.message.recipientId === userId && data.message.senderId !== userId
+        if (incoming) {
+          setSummary((prev) => ({ ...prev, unread: prev.unread + 1 }))
+        }
         setMessageTick((n) => n + 1)
         void refresh()
       }
     }
     const timer = window.setInterval(() => {
-      if (!cancelled && source.readyState !== EventSource.OPEN) void refresh()
-    }, 15000)
+      if (cancelled) return
+      if (source.readyState !== EventSource.OPEN) {
+        // Short fallback sync only while the real-time stream is disconnected.
+        void refresh()
+        setMessageTick((n) => n + 1)
+        window.dispatchEvent(new CustomEvent('vetzora:social-sync'))
+      }
+    }, 5000)
     return () => {
       cancelled = true
       source.close()
       window.clearInterval(timer)
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('focus', onOnline)
     }
   }, [userId, refresh])
 
