@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type UIEvent } from 'react'
-import { ArrowLeft, Loader2, MessageCircle, Send } from 'lucide-react'
+import { ArrowLeft, Loader2, MessageCircle, Search, Send } from 'lucide-react'
 import FollowButton from '../../components/FollowButton'
 import { useAuth } from '../../context/AuthContext'
 import { useSocial } from '../../context/SocialContext'
@@ -39,10 +39,11 @@ function RoleBadge({ role }: { role: SocialUser['role'] }) {
 export default function Messages() {
   const { user } = useAuth()
   const toast = useToast()
-  const { counts, followTick, messageTick, refresh } = useSocial()
+  const { followTick, messageTick, refresh } = useSocial()
   const farmer = isFarmer(user)
   const [conversations, setConversations] = useState<Conversation[] | null>(null)
   const [people, setPeople] = useState<SocialUser[] | null>(null)
+  const [query, setQuery] = useState('')
   const [activeId, setActiveId] = useState<string | null>(null)
   const [active, setActive] = useState<SocialUser | null>(null)
   const [messages, setMessages] = useState<DirectMessage[] | null>(null)
@@ -243,7 +244,11 @@ export default function Messages() {
     }
   }
 
-  const showDiscovery = counts.following === 0
+  const searchText = query.trim().toLowerCase()
+  const matchesQuery = (person: SocialUser) => !searchText || person.name.toLowerCase().includes(searchText)
+  // Search shows every match; otherwise list people the user does not follow yet.
+  const discovery = (people ?? []).filter((person) => matchesQuery(person) && (searchText ? true : !person.isFollowing))
+  const discoveryTitle = searchText ? 'Search results' : 'Suggested users to follow'
   const activeUser = active ?? conversations?.find((c) => c.user.id === activeId)?.user ?? null
   const ownBubble = farmer ? 'bg-leaf-600 text-white' : 'bg-orange-500 text-white'
   const unreadBadge = farmer ? 'bg-leaf-600' : 'bg-orange-500'
@@ -254,36 +259,24 @@ export default function Messages() {
         <h2 className="text-lg font-bold">Messages</h2>
         <p className="mt-0.5 text-xs text-ink-500">Follow people and chat directly with them.</p>
 
-        {showDiscovery && (
-          <section className="mt-4" aria-label="Find people to follow">
-            <h3 className="text-xs font-bold uppercase tracking-wide text-ink-500">Find people to follow</h3>
-            {people === null ? (
-              <p className="mt-3 text-sm text-ink-500">Loading people…</p>
-            ) : people.length === 0 ? (
-              <p className="mt-3 text-sm text-ink-500">No other Vetzora users yet.</p>
-            ) : (
-              <ul className="mt-2 grid gap-2">
-                {people.map((person) => (
-                  <li key={person.id} className="flex items-center gap-3 rounded-2xl border border-ink-100 p-2.5">
-                    <PersonAvatar person={person} className="h-9 w-9 text-xs" />
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-semibold">{person.name}</p>
-                      <RoleBadge role={person.role} />
-                    </div>
-                    <FollowButton userId={person.id} />
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
+        <label className="relative mt-3 block">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-400" aria-hidden />
+          <input
+            type="search"
+            className="input pl-9"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search users to follow..."
+            aria-label="Search users to follow"
+          />
+        </label>
 
         <section className="mt-5" aria-label="Chat list">
-          {!showDiscovery && <h3 className="text-xs font-bold uppercase tracking-wide text-ink-500">Chats</h3>}
+          <h3 className="text-xs font-bold uppercase tracking-wide text-ink-500">Chats</h3>
           {conversations === null ? (
             <p className="mt-3 text-sm text-ink-500">Loading chats…</p>
           ) : conversations.length === 0 ? (
-            !showDiscovery && <p className="mt-3 text-sm text-ink-500">Follow someone to start a chat.</p>
+            <p className="mt-3 text-sm text-ink-500">Follow someone to start a chat.</p>
           ) : (
             <ul className="mt-2 grid gap-1.5">
               {conversations.map((c) => (
@@ -325,9 +318,35 @@ export default function Messages() {
             </ul>
           )}
         </section>
+
+        <section className="mt-5" aria-label={discoveryTitle}>
+          <h3 className="text-xs font-bold uppercase tracking-wide text-ink-500">{discoveryTitle}</h3>
+          {people === null ? (
+            <p className="mt-3 text-sm text-ink-500">Loading people…</p>
+          ) : people.length === 0 ? (
+            <p className="mt-3 text-sm text-ink-500">No other Vetzora users yet.</p>
+          ) : discovery.length === 0 ? (
+            <p className="mt-3 text-sm text-ink-500">
+              {searchText ? 'No users match your search.' : 'You follow everyone here.'}
+            </p>
+          ) : (
+            <ul className="mt-2 grid gap-2">
+              {discovery.map((person) => (
+                <li key={person.id} className="flex items-center gap-3 rounded-2xl border border-ink-100 p-2.5">
+                  <PersonAvatar person={person} className="h-9 w-9 text-xs" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold">{person.name}</p>
+                    <RoleBadge role={person.role} />
+                  </div>
+                  <FollowButton userId={person.id} />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       </aside>
 
-      <section className={`card flex min-w-0 flex-col overflow-hidden p-4 sm:p-5 lg:min-h-0 ${activeId ? '' : 'hidden lg:flex'}`}>
+      <section className={`card flex min-w-0 flex-col overflow-hidden p-4 sm:p-5 lg:min-h-0 ${activeId ? 'max-lg:fixed max-lg:inset-0 max-lg:z-50 max-lg:rounded-none max-lg:border-0 max-lg:p-0' : 'hidden lg:flex'}`}>
         {!activeId ? (
           <div className="grid h-full min-h-[280px] flex-1 place-items-center text-center">
             <div>
@@ -336,9 +355,14 @@ export default function Messages() {
             </div>
           </div>
         ) : (
-          <div className="flex h-[min(70dvh,560px)] min-h-[320px] flex-col lg:h-auto lg:min-h-0 lg:flex-1">
+          <div className="flex h-dvh flex-col max-lg:px-4 max-lg:pb-4 max-lg:pt-3 lg:h-auto lg:min-h-0 lg:flex-1">
             <header className="flex shrink-0 items-center gap-3 border-b border-ink-100 pb-3">
-              <button type="button" onClick={closeChat} className="rounded-lg p-1.5 text-ink-500 transition hover:bg-ink-50 lg:hidden" aria-label="Back to chats">
+              <button
+                type="button"
+                onClick={closeChat}
+                className={`shrink-0 rounded-full p-2 transition ${farmer ? 'bg-brand-50 text-brand-700 hover:bg-brand-100' : 'bg-orange-50 text-orange-700 hover:bg-orange-100'}`}
+                aria-label="Back to messages"
+              >
                 <ArrowLeft className="h-5 w-5" />
               </button>
               {activeUser ? (

@@ -5,7 +5,8 @@ import { Follow, Message, Notification, User } from '../models.js'
 import { requireAuth, jwtSecret } from '../authMiddleware.js'
 import { accountTypeOf } from '../roles.js'
 import { isDuplicateKeyError, requestIdFrom } from '../idempotency.js'
-import { isOnline, publish, subscribe } from '../realtime.js'
+import { publish, subscribe } from '../realtime.js'
+import { sendEmail } from '../email.js'
 
 const r = Router()
 
@@ -85,30 +86,103 @@ async function notifyFollow(targetId, actor) {
   }
 }
 
-/** Bell notification for a message that arrived while the recipient was offline. */
-async function notifyMissedMessage(recipientId, sender, payload) {
-  const senderId = String(sender._id)
-  const dedupeKey = `message:${payload.id}:${recipientId}`
+// An unread direct message triggers the external nudge after this long.
+const NUDGE_DELAY_MS = 30 * 60 * 1000
+
+function appLink() {
+  const origin = (process.env.FRONTEND_ORIGIN ?? '').split(',').map((s) => s.trim()).filter(Boolean)[0]
+  return origin ? `${origin.replace(/\/$/, '')}/#/community` : 'https://vetzora.app/#/community'
+}
+
+/**
+ * After 30 minutes, a message that is still unread and unanswered creates one bell
+ * notification (shown as a browser alert by the app) and sends one email.
+ */
+async function deliverMessageNudge(messageId) {
+  const message = await Message.findById(messageId).lean()
+  if (!message || message.readAt || message.nudgedAt) return
+  // A reply from the recipient means the chat is active: no nudge.
+  const replied = await Message.exists({
+    senderId: message.recipientId,
+    recipientId: message.senderId,
+    createdAt: { $gte: message.createdAt },
+  })
+  // Claim the nudge atomically so overlapping sweeps or servers send only one.
+  const claimed = await Message.findOneAndUpdate(
+    { _id: message._id, readAt: null, nudgedAt: null },
+    { $set: { nudgedAt: new Date() } },
+  )
+  if (!claimed || replied) return
+
+  const recipientId = String(message.recipientId)
+  const senderId = String(message.senderId)
+  const [sender, recipient] = await Promise.all([
+    User.findById(senderId).select('name').lean(),
+    User.findById(recipientId).select('name email').lean(),
+  ])
+  const senderName = sender?.name || 'Someone'
+  const dedupeKey = `message:${String(message._id)}:${recipientId}`
   try {
-    await Notification.updateOne(
+    const result = await Notification.updateOne(
       { dedupeKey },
       {
         $setOnInsert: {
           userId: recipientId,
           kind: 'message',
-          title: `${sender.name} sent you a message`,
-          message: snippet(payload.text ?? ''),
+          title: `${senderName} sent you a message`,
+          message: snippet(message.text ?? ''),
           partnerId: senderId,
           actorId: senderId,
-          actorName: sender.name,
+          actorName: senderName,
           dedupeKey,
         },
       },
       { upsert: true },
     )
+    if (result.upsertedCount > 0) publish(recipientId, { type: 'notification' })
   } catch (err) {
     if (!isDuplicateKeyError(err)) console.warn('[social/message-notification]', err?.message ?? err)
   }
+
+  if (recipient?.email) {
+    const link = appLink()
+    const text = `You have an unread message from ${senderName}.\n\nOpen Vetzora to read and reply: ${link}`
+    const html = `<p>You have an unread message from <strong>${escapeHtml(senderName)}</strong>.</p><p><a href="${link}">Open Vetzora</a> to read and reply.</p>`
+    sendEmail(recipient.email, `${senderName} sent you a message on Vetzora`, text, html).catch((err) => {
+      console.warn('[social/message-email]', err?.message ?? err)
+    })
+  }
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))
+}
+
+/** Processes every direct message whose 30-minute unread nudge is due. */
+export async function runMessageNudgeSweep() {
+  try {
+    const due = await Message.find({
+      nudgeAt: { $ne: null, $lte: new Date() },
+      nudgedAt: null,
+      readAt: null,
+    }).select('_id').limit(200).lean()
+    for (const item of due) {
+      try {
+        await deliverMessageNudge(item._id)
+      } catch (err) {
+        console.warn('[social/nudge]', err?.message ?? err)
+      }
+    }
+  } catch (err) {
+    console.warn('[social/nudge-sweep]', err?.message ?? err)
+  }
+}
+
+/** Starts the once-a-minute sweep. Survives restarts because due times live in MongoDB. */
+export function startMessageNudgeSweep() {
+  const timer = setInterval(() => { void runMessageNudgeSweep() }, 60 * 1000)
+  timer.unref?.()
+  void runMessageNudgeSweep()
 }
 
 /**
@@ -332,10 +406,7 @@ r.post('/messages/:userId', async (req, res) => {
   if (otherId === req.userId) return res.status(400).json({ error: 'You cannot message yourself.' })
   const text = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 1000) : ''
   if (!text) return res.status(400).json({ error: 'Write a message first.' })
-  const [other, actor] = await Promise.all([
-    User.findById(otherId).select('_id blocked').lean(),
-    User.findById(req.userId).select('_id name').lean(),
-  ])
+  const other = await User.findById(otherId).select('_id blocked').lean()
   if (!other || other.blocked) return res.status(404).json({ error: 'User not found.' })
   const clientRequestId = requestIdFrom(req)
   if (clientRequestId) {
@@ -347,14 +418,15 @@ r.post('/messages/:userId', async (req, res) => {
       senderId: req.userId,
       recipientId: otherId,
       text,
+      nudgeAt: new Date(Date.now() + NUDGE_DELAY_MS),
       ...(clientRequestId ? { clientRequestId } : {}),
     })
     const payload = serializeMessage(created)
     publish(otherId, { type: 'message', partnerId: req.userId, message: payload })
     publish(req.userId, { type: 'message', partnerId: otherId, message: payload })
-    // Online recipients only get the Messages unread badge. When they have no active
-    // real-time stream, queue a persisted bell notification (and browser alert on return).
-    if (actor && !isOnline(otherId)) await notifyMissedMessage(otherId, actor, payload)
+    // No bell or browser alert for new messages here: the recipient only gets the
+    // numeric Messages badge. The sweep sends the external nudge after 30 minutes
+    // if the message is still unread and unanswered.
     res.json(payload)
   } catch (err) {
     if (isDuplicateKeyError(err) && clientRequestId) {

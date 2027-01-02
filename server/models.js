@@ -251,11 +251,15 @@ const messageSchema = new Schema({
   recipientId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   text: { type: String, required: true, maxlength: 1000 },
   readAt: { type: Date, default: null },
+  // When the 30-minute unread nudge becomes due, and when it was actually sent.
+  nudgeAt: { type: Date, default: null },
+  nudgedAt: { type: Date, default: null },
   // Client-generated key so retried or double-clicked sends never create duplicate messages.
   clientRequestId: { type: String, unique: true, sparse: true },
 }, opts)
 messageSchema.index({ senderId: 1, recipientId: 1, createdAt: 1 })
 messageSchema.index({ recipientId: 1, readAt: 1 })
+messageSchema.index({ nudgeAt: 1, nudgedAt: 1 })
 
 export const Message = model('Message', messageSchema)
 

@@ -4,6 +4,7 @@ import rateLimit from 'express-rate-limit';
 import { createApp } from './app.js'
 import { connectDb } from './db.js'
 import { seedIfEmpty } from './seed.js'
+import { startMessageNudgeSweep } from './routes/social.js'
 
 if (!(process.env.GEMINI_API_KEY_ANALYZER ?? '').trim() || !(process.env.GEMINI_API_KEY_CHAT ?? '').trim()) {
   console.warn('Warning: one or both Gemini keys are missing in server/.env; the related AI feature will answer 503.\n')
@@ -21,3 +22,5 @@ try {
 
 const port = process.env.PORT || 4000
 createApp().listen(port, () => console.log(`Vetzora API running on http://localhost:${port}`))
+// Checks every minute for direct messages that stay unread for 30 minutes.
+startMessageNudgeSweep()

@@ -78,7 +78,7 @@ export default function Community() {
 
   return (
     <div className="container-x py-10">
-      <div className="mb-6 flex flex-wrap items-center gap-2" role="tablist" aria-label="Community sections">
+      <div className="mb-6 flex flex-wrap items-center gap-2.5" role="tablist" aria-label="Community sections">
         {sections.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
@@ -87,8 +87,10 @@ export default function Community() {
             id={`community-tab-${key}`}
             aria-selected={activeTab === key}
             aria-controls={`community-panel-${key}`}
+            title={label}
+            aria-label={key === 'messages' && unread > 0 ? `${label}, ${unread} unread` : label}
             onClick={() => setTab(key)}
-            className={`inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-full px-3 py-2 text-sm font-semibold transition min-[360px]:px-4 ${
+            className={`relative grid h-11 w-11 shrink-0 place-items-center rounded-full transition ${
               activeTab === key
                 ? farmer
                   ? 'bg-brand-600 text-white shadow shadow-brand-500/25'
@@ -98,12 +100,11 @@ export default function Community() {
                   : 'bg-white text-ink-700 ring-1 ring-ink-100 hover:ring-ink-300'
             }`}
           >
-            <Icon className="h-4 w-4 shrink-0" />
-            {label}
+            <Icon className="h-5 w-5 shrink-0" />
             {key === 'messages' && unread > 0 && (
               <span
-                className={`grid h-5 min-w-5 place-items-center rounded-full px-1.5 text-[10px] font-bold text-white ${farmer ? 'bg-leaf-600' : 'bg-orange-500'}`}
-                aria-label={`${unread} unread ${unread === 1 ? 'message' : 'messages'}`}
+                aria-hidden
+                className={`absolute -right-1 -top-1 grid h-5 min-w-5 place-items-center rounded-full px-1 text-[10px] font-bold text-white ring-2 ring-white ${farmer ? 'bg-leaf-600' : 'bg-orange-500'}`}
               >
                 {unread > 99 ? '99+' : unread}
               </span>
