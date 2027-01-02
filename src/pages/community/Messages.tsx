@@ -24,7 +24,7 @@ function PersonAvatar({ person, className = 'h-10 w-10 text-sm' }: { person: Soc
   return person.avatar ? (
     <img src={person.avatar} alt={person.name} className={`${className} shrink-0 rounded-full object-cover`} />
   ) : (
-    <span className={`${className} grid shrink-0 place-items-center rounded-full bg-brand-500 font-bold text-white`}>{initials(person.name)}</span>
+    <span className={`${className} grid shrink-0 place-items-center rounded-full font-bold text-white ${person.role === 'farmer' ? 'bg-leaf-500' : 'bg-orange-500'}`}>{initials(person.name)}</span>
   )
 }
 
@@ -346,7 +346,7 @@ export default function Messages() {
         </section>
       </aside>
 
-      <section className={`card flex min-w-0 flex-col overflow-hidden p-4 sm:p-5 lg:min-h-0 ${activeId ? 'max-lg:fixed max-lg:inset-0 max-lg:z-50 max-lg:rounded-none max-lg:border-0 max-lg:p-0' : 'hidden lg:flex'}`}>
+      <section className={`card min-w-0 flex-col overflow-hidden p-4 sm:p-5 lg:flex lg:min-h-0 ${activeId ? 'flex max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(4.05rem_+_env(safe-area-inset-bottom))] max-lg:top-16 max-lg:z-50 max-lg:min-h-0 max-lg:rounded-none max-lg:border-0 max-lg:p-0' : 'hidden lg:flex'}`}>
         {!activeId ? (
           <div className="grid h-full min-h-[280px] flex-1 place-items-center text-center">
             <div>
@@ -355,19 +355,20 @@ export default function Messages() {
             </div>
           </div>
         ) : (
-          <div className="flex h-dvh flex-col max-lg:px-4 max-lg:pb-4 max-lg:pt-3 lg:h-auto lg:min-h-0 lg:flex-1">
+          <div className="flex min-h-0 flex-1 flex-col max-lg:px-4 max-lg:pb-3 max-lg:pt-3 lg:min-h-0">
             <header className="flex shrink-0 items-center gap-3 border-b border-ink-100 pb-3">
               <button
                 type="button"
                 onClick={closeChat}
-                className={`shrink-0 rounded-full p-2 transition ${farmer ? 'bg-brand-50 text-brand-700 hover:bg-brand-100' : 'bg-orange-50 text-orange-700 hover:bg-orange-100'}`}
+                className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ink-500 text-white transition hover:bg-ink-600 active:scale-95"
                 aria-label="Back to messages"
+                title="Back to messages"
               >
                 <ArrowLeft className="h-5 w-5" />
               </button>
               {activeUser ? (
                 <>
-                  <PersonAvatar person={activeUser} className="h-10 w-10 text-sm" />
+                  <PersonAvatar person={activeUser} className="h-11 w-11 text-sm ring-2 ring-ink-100" />
                   <div className="min-w-0 flex-1">
                     <p className="truncate font-semibold">{activeUser.name}</p>
                     <RoleBadge role={activeUser.role} />
@@ -405,19 +406,26 @@ export default function Messages() {
               )}
             </div>
 
-            <form onSubmit={send} className="flex shrink-0 gap-2 border-t border-ink-100 pt-3">
-              <input
-                className="input min-w-0 flex-1"
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="Write a message…"
-                maxLength={1000}
-                disabled={sending}
-                aria-label="Write a message"
-              />
-              <button type="submit" className="btn-primary px-3" disabled={!text.trim() || sending} aria-label="Send message">
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-              </button>
+            <form onSubmit={send} className="flex shrink-0 items-center gap-2 border-t border-ink-100 pt-3">
+              <div className="relative min-w-0 flex-1">
+                <input
+                  className="input w-full rounded-full py-3 pr-12"
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  placeholder="Write a message..."
+                  maxLength={1000}
+                  disabled={sending}
+                  aria-label="Write a message"
+                />
+                <button
+                  type="submit"
+                  className={`absolute right-1.5 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-full text-white transition active:scale-95 disabled:opacity-50 ${farmer ? 'bg-leaf-600' : 'bg-orange-500'}`}
+                  disabled={!text.trim() || sending}
+                  aria-label="Send message"
+                >
+                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                </button>
+              </div>
             </form>
           </div>
         )}
